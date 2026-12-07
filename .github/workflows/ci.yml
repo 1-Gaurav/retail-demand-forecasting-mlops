@@ -125,13 +125,24 @@ jobs:
       - name: Verify the production image serves the frontend and a forecast
         if: matrix.dockerfile == 'Dockerfile'
         run: |
-          container=$(docker run --rm --detach --memory 512m --cpus 0.1 \
+          container=$(docker run --detach --memory 512m --cpus 0.1 \
             -e PORT=8081 -p 127.0.0.1::8081 mlops-ci:validation)
-          trap 'docker logs "$container"; docker stop "$container" >/dev/null' EXIT
+          trap 'docker logs "$container"; docker rm -f "$container" >/dev/null' EXIT
           port=$(docker port "$container" 8081/tcp | cut -d: -f2)
           origin="http://127.0.0.1:$port"
-          curl --fail --silent --show-error --retry 15 --retry-delay 3 --retry-connrefused \
-            --max-time 5 "$origin/health" | jq -e '.status == "ok" and .models == 100'
+          ready=false
+          for attempt in {1..30}; do
+            if response=$(curl -fsS --max-time 5 "$origin/health") &&
+               jq -e '.status == "ok" and .models == 100' <<< "$response"; then
+              ready=true
+              break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' "$container")" != true ]; then
+              break
+            fi
+            sleep 3
+          done
+          test "$ready" = true
           curl -fsS "$origin/" | grep -F '/app.js'
           curl -fsS "$origin/app.js" -o /dev/null
           curl -fsS "$origin/app.css" -o /dev/null
