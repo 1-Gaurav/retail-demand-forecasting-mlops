@@ -140,6 +140,7 @@ jobs:
             if [ "$(docker inspect -f '{{.State.Running}}' "$container")" != true ]; then
               break
             fi
+            echo "Waiting for production startup (attempt $attempt)"
             sleep 3
           done
           test "$ready" = true
