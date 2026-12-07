@@ -1,0 +1,21 @@
+# Extend the validated local runtime without rebuilding its Python environments.
+ARG AIRFLOW_BASE_IMAGE=azure-mlops-airflow:3.1.2-local-validated-20261029
+FROM ${AIRFLOW_BASE_IMAGE}
+
+ARG AZURE_CLI_VERSION=2.91.0-1~bookworm
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gnupg \
+    && curl --fail --silent --show-error https://packages.microsoft.com/keys/microsoft.asc \
+       | gpg --dearmor -o /usr/share/keyrings/microsoft-azure-cli.gpg \
+    && chmod 0644 /usr/share/keyrings/microsoft-azure-cli.gpg \
+    && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-azure-cli.gpg] https://packages.microsoft.com/repos/azure-cli/ bookworm main" \
+       > /etc/apt/sources.list.d/azure-cli.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends azure-cli=${AZURE_CLI_VERSION} \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY scripts/with_azure_cli_login.sh /usr/local/bin/with_azure_cli_login
+COPY scripts/check_airflow_blob.py /opt/airflow/project/scripts/check_airflow_blob.py
+RUN chmod 0555 /usr/local/bin/with_azure_cli_login
+USER airflow

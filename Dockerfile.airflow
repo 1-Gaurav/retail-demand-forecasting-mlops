@@ -1,0 +1,48 @@
+FROM apache/airflow:slim-3.1.2-python3.12
+
+ARG KUBECTL_VERSION=v1.36.4
+ARG TARGETARCH=amd64
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && curl --fail --silent --show-error --location \
+       "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl" -o /usr/local/bin/kubectl \
+    && curl --fail --silent --show-error --location \
+       "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl.sha256" -o /tmp/kubectl.sha256 \
+    && echo "$(cat /tmp/kubectl.sha256)  /usr/local/bin/kubectl" | sha256sum --check \
+    && chmod 0755 /usr/local/bin/kubectl \
+    && rm -rf /var/lib/apt/lists/* /tmp/kubectl.sha256 \
+    && mkdir -p /opt/airflow/project /opt/airflow/mlops-venv \
+    && chown -R airflow:root /opt/airflow/project /opt/airflow/mlops-venv
+
+USER airflow
+RUN pip install --no-cache-dir \
+    "apache-airflow==3.1.2" "apache-airflow-providers-fab==3.0.1" \
+    "psycopg2-binary==2.9.11" "asyncpg==0.30.0" "PyYAML==6.0.3" \
+    --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.1.2/constraints-3.12.txt" \
+    && pip check
+
+COPY --chown=airflow:root requirements.airflow.txt /opt/airflow/project/
+RUN python -m venv /opt/airflow/mlops-venv \
+    && /opt/airflow/mlops-venv/bin/pip install --no-cache-dir -r /opt/airflow/project/requirements.airflow.txt \
+    && /opt/airflow/mlops-venv/bin/pip check
+
+COPY --chown=airflow:root src/ /opt/airflow/project/src/
+COPY --chown=airflow:root dags/mlops_pipeline.py /opt/airflow/project/dags/mlops_pipeline.py
+COPY --chown=airflow:root k8s/train-ray-aks-job.yaml /opt/airflow/project/k8s/train-ray-aks-job.yaml
+COPY --chown=airflow:root scripts/airflow_runtime.py /opt/airflow/project/scripts/airflow_runtime.py
+
+ENV MLOPS_PROJECT_ROOT=/opt/airflow/project \
+    MLOPS_PYTHON_EXECUTABLE=/opt/airflow/mlops-venv/bin/python \
+    AIRFLOW__CORE__DAGS_FOLDER=/opt/airflow/project/dags \
+    AIRFLOW__CORE__EXECUTOR=LocalExecutor \
+    AIRFLOW__CORE__LOAD_EXAMPLES=False \
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=True \
+    AIRFLOW__CORE__AUTH_MANAGER=airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager \
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS=False \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /opt/airflow/project
+CMD ["version"]

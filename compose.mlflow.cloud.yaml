@@ -1,0 +1,129 @@
+name: azure_mlops_mlflow_cloud
+
+services:
+  postgres:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in the cloud environment file}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in the cloud environment file}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the cloud environment file}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=30
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+    volumes:
+      - type: bind
+        source: /mnt/postgres-data/postgresql
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
+    networks:
+      - database
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Atqc "SELECT 1" >/dev/null'
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    stop_grace_period: 60s
+    cpus: 0.5
+    mem_limit: 384m
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  mlflow:
+    image: azure-mlops-mlflow-cloud:3.17.2
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow.cloud
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      MLFLOW_SERVER_ALLOWED_HOSTS: ${MLFLOW_SERVER_ALLOWED_HOSTS:-tracking.mlflow.internal,localhost,localhost:5000,127.0.0.1,127.0.0.1:5000}
+      MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD: "false"
+      MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD: "false"
+      MLFLOW_SQLALCHEMYSTORE_POOL_SIZE: "5"
+      MLFLOW_SQLALCHEMYSTORE_MAX_OVERFLOW: "5"
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in the cloud environment file}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in the cloud environment file}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the cloud environment file}
+      MLFLOW_ARTIFACTS_DESTINATION: ${MLFLOW_ARTIFACTS_DESTINATION:-wasbs://models@mlopsstoragegaurav2026.blob.core.windows.net/mlflow}
+      AZURE_TOKEN_CREDENTIALS: ManagedIdentityCredential
+      NO_PROXY: 169.254.169.254,127.0.0.1,localhost,postgres
+    command:
+      - python
+      - -c
+      - |
+        import os
+        from sqlalchemy import URL
+
+        database_url = URL.create(
+            "postgresql+psycopg2",
+            username=os.environ["POSTGRES_USER"],
+            password=os.environ["POSTGRES_PASSWORD"],
+            host="postgres",
+            port=5432,
+            database=os.environ["POSTGRES_DB"],
+        )
+        os.environ["MLFLOW_BACKEND_STORE_URI"] = database_url.render_as_string(hide_password=False)
+        os.execvp("mlflow", [
+            "mlflow", "server", "--host", "0.0.0.0", "--port", "5000",
+            "--workers", "1", "--serve-artifacts",
+            "--artifacts-destination", os.environ["MLFLOW_ARTIFACTS_DESTINATION"],
+            "--cors-allowed-origins", "https://tracking.mlflow.internal",
+        ])
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks:
+      database: {}
+      egress:
+        gw_priority: 1
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; response = urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3); assert response.status == 200"
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 60s
+    stop_grace_period: 30s
+    cpus: 1
+    mem_limit: 1g
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  database:
+    internal: true
+  egress: {}

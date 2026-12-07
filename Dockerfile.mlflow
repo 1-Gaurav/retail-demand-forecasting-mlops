@@ -1,0 +1,16 @@
+FROM python:3.13-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    MLFLOW_DISABLE_AGENT_HINT=1
+
+RUN python -m pip install --no-cache-dir \
+    mlflow==3.17.2 \
+    psycopg2-binary==2.9.13
+
+RUN useradd --create-home --uid 10001 mlflow \
+    && mkdir -p /mlflow/artifacts \
+    && chown -R mlflow:mlflow /mlflow
+
+WORKDIR /mlflow
+USER mlflow

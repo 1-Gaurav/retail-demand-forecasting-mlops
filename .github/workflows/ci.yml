@@ -1,0 +1,124 @@
+name: MLOps CI
+
+"on":
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mlops-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan full Git history
+        run: >-
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb
+          git --redact --log-opts="--all" /repo
+
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm run launcher:test
+      - run: npm run launcher:build
+      - run: npm run launcher:build -- --public
+      - run: cmp .launcher/ui/app.css .launcher/public-ui/app.css
+
+  render-api:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13.11"
+      - run: >-
+          pip install --only-binary=:all: -r requirements.render.txt pytest ruff pip-audit
+      - run: ruff check src/render_api.py scripts/render_models.py scripts/portfolio_reports.py tests/test_render_api.py
+      - run: python -m pytest tests/test_render_api.py
+      - run: pip-audit -r requirements.render.txt
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      AIRFLOW_HOME: /tmp/mlops-airflow-ci
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.ci.txt
+      - name: Install CI dependencies
+        run: >-
+          python -m pip install -r requirements.ci.txt
+          --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.1.2/constraints-3.12.txt
+      - name: Check installed dependency compatibility
+        run: python -m pip check
+      - name: Check Python, YAML, JSON and shell syntax
+        run: python scripts/ci_checks.py static
+      - name: Validate GitHub Actions syntax
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            --output "$archive"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/ci.yml .github/workflows/release.yml
+      - name: Run non-training tests and DAG import checks
+        run: python scripts/ci_checks.py tests
+      - name: Validate Compose with isolated dummy configuration
+        run: python scripts/ci_checks.py compose
+
+  docker-build:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        dockerfile: [Dockerfile, Dockerfile.airflow, Dockerfile.local.airflow]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare credential-free build context
+        run: python3 scripts/ci_checks.py build-context "$RUNNER_TEMP/mlops-build-context"
+      - name: Build existing Dockerfile without running its application
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: >-
+          docker build --file "$RUNNER_TEMP/mlops-build-context/$DOCKERFILE"
+          --tag mlops-ci:validation "$RUNNER_TEMP/mlops-build-context"

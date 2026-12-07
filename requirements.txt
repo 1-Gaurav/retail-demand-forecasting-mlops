@@ -1,0 +1,13 @@
+pytest
+pandas
+numpy
+xgboost
+scikit-learn
+joblib
+ray[default]==2.59.0
+mlflow==3.17.2
+azure-storage-blob
+azure-identity
+fastapi
+uvicorn[standard]
+prometheus-client

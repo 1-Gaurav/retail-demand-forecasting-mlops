@@ -1,0 +1,150 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mlflow-demo-relay
+  namespace: default
+  labels:
+    app: mlflow-demo-relay
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Always
+  terminationGracePeriodSeconds: 10
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: relay
+      # Already cached on the existing AKS node; never pull or start Ray.
+      image: mlopsacr1793019684.azurecr.io/azure-mlops-ray@sha256:fec598281f453983c63283b2f005a377c00e18045d26ea9cf2a7f16773c68dfe
+      imagePullPolicy: Never
+      command: [python, -I, -B, -u, -c]
+      env:
+        - name: RELAY_TARGET_IP
+          value: 10.20.0.4
+        - name: RELAY_TARGET_PORT
+          value: "443"
+        - name: RELAY_LISTEN_PORT
+          value: "8443"
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests:
+          cpu: 25m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+      readinessProbe:
+        exec:
+          command:
+            - python
+            - -I
+            - -B
+            - -c
+            - "import socket; socket.create_connection(('127.0.0.1', 8443), timeout=1).close()"
+        periodSeconds: 10
+        timeoutSeconds: 2
+      args:
+        - |
+          import ipaddress
+          import os
+          import select
+          import signal
+          import socket
+          import threading
+          import time
+
+          target_ip = os.environ['RELAY_TARGET_IP']
+          address = ipaddress.IPv4Address(target_ip)
+          if not (address.is_private and not address.is_unspecified and not address.is_multicast):
+              raise ValueError('A private destination is required')
+          target = (target_ip, int(os.environ['RELAY_TARGET_PORT']))
+          listen_port = int(os.environ['RELAY_LISTEN_PORT'])
+          stopping = threading.Event()
+          slots = threading.BoundedSemaphore(8)
+          workers = []
+
+          def forward(client):
+              upstream = None
+              try:
+                  # Readiness probes connect and close without contacting MLflow.
+                  client.settimeout(1)
+                  first = client.recv(65536)
+                  if not first:
+                      return
+                  upstream = socket.create_connection(target, timeout=5)
+                  peers = {client: upstream, upstream: client}
+                  buffers = {client: bytearray(), upstream: bytearray(first)}
+                  reading = set(peers)
+                  last_activity = time.monotonic()
+                  for stream in peers:
+                      stream.setblocking(False)
+                  while not stopping.is_set() and (reading or any(buffers.values())):
+                      if time.monotonic() - last_activity > 300:
+                          break
+                      readers = [s for s in reading if len(buffers[peers[s]]) < 65536]
+                      writers = [s for s in peers if buffers[s]]
+                      readable, writable, _ = select.select(readers, writers, [], 0.25)
+                      for stream in readable:
+                          try:
+                              data = stream.recv(65536 - len(buffers[peers[stream]]))
+                          except BlockingIOError:
+                              continue
+                          if data:
+                              buffers[peers[stream]].extend(data)
+                              last_activity = time.monotonic()
+                          else:
+                              reading.remove(stream)
+                              if not buffers[peers[stream]]:
+                                  peers[stream].shutdown(socket.SHUT_WR)
+                      for stream in writable:
+                          try:
+                              sent = stream.send(buffers[stream])
+                          except BlockingIOError:
+                              continue
+                          del buffers[stream][:sent]
+                          last_activity = time.monotonic()
+                          if not buffers[stream] and peers[stream] not in reading:
+                              stream.shutdown(socket.SHUT_WR)
+              except OSError:
+                  # Never log bytes, URLs, credentials, or connection details.
+                  pass
+              finally:
+                  client.close()
+                  if upstream is not None:
+                      upstream.close()
+                  slots.release()
+
+          for event in (signal.SIGTERM, signal.SIGINT):
+              signal.signal(event, lambda *_: stopping.set())
+          with socket.socket() as listener:
+              listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+              listener.bind(('127.0.0.1', listen_port))
+              listener.listen(8)
+              listener.settimeout(0.25)
+              print('Relay listening on Pod loopback; maximum 8 connections', flush=True)
+              try:
+                  while not stopping.is_set():
+                      try:
+                          client, _ = listener.accept()
+                      except socket.timeout:
+                          continue
+                      if not slots.acquire(blocking=False):
+                          client.close()
+                          continue
+                      workers = [worker for worker in workers if worker.is_alive()]
+                      worker = threading.Thread(target=forward, args=(client,))
+                      workers.append(worker)
+                      worker.start()
+              finally:
+                  stopping.set()
+                  for worker in workers:
+                      worker.join(timeout=6)
+                  print('Relay stopped', flush=True)

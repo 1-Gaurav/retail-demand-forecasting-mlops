@@ -1,0 +1,4 @@
+model,successful_skus,test_days_per_sku,test_mae,test_rmse,test_mape_percent,test_wape_percent,validation_wape_percent,naive_test_wape_percent
+prophet,100,109,6.736275,9.209114,10.483393,10.102434,10.011398,21.725607
+xgboost,100,109,7.373535,10.234282,11.019675,11.058138,10.657822,21.725607
+lstm,100,109,11.300761,15.423572,17.278463,16.947822,16.892898,21.725607

@@ -1,0 +1,7 @@
+# Install with the Airflow 3.1.2 Python 3.12 constraints used by ci.yml.
+apache-airflow==3.1.2
+pytest==8.4.2
+PyYAML==6.0.3
+numpy==1.26.4
+pandas==2.1.4
+cryptography==42.0.8

@@ -1,0 +1,1 @@
+mlopsacr1793019684.azurecr.io/azure-mlops-ray@sha256:2dd9d128650d70523c0ca9a7d47c4c70ee3017295de5560b1dd31d32d81333a0

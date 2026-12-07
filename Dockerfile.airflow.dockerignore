@@ -1,0 +1,12 @@
+# Only reviewed runtime inputs enter this build; no data or local environments.
+**
+!Dockerfile.airflow
+!requirements.airflow.txt
+!src/
+!src/*.py
+!dags/
+!dags/mlops_pipeline.py
+!k8s/
+!k8s/train-ray-aks-job.yaml
+!scripts/
+!scripts/airflow_runtime.py

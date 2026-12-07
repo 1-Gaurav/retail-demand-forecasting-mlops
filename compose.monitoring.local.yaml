@@ -1,0 +1,107 @@
+name: azure_mlops_monitoring_local
+
+x-limits: &limits
+  restart: "no"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options: {max-size: 5m, max-file: "2"}
+
+services:
+  collector:
+    <<: *limits
+    image: azure-mlops-airflow:3.1.2-local-cli-20261029
+    pull_policy: never
+    user: "${MONITORING_UID:-1000}:0"
+    entrypoint: [python, -B, /config/monitoring_collector.py]
+    environment:
+      KUBECONFIG: /run/kube/config
+      MLOPS_KUBERNETES_CONTEXT: ${MLOPS_KUBERNETES_CONTEXT:-aks-azure-mlops}
+      MLOPS_KUBERNETES_NAMESPACE: default
+      MONITORING_INTERVAL_SECONDS: "60"
+      MLFLOW_TRACKING_URI: https://tracking.mlflow.internal
+      HOME: /tmp
+    volumes:
+      - ./scripts/monitoring_collector.py:/config/monitoring_collector.py:ro
+      - ./.monitoring/airflow.username:/run/monitoring/airflow.username:ro
+      - ./.monitoring/airflow.password:/run/monitoring/airflow.password:ro
+      - ${HOME}/.kube/config:/run/kube/config:ro
+      - ./.mlflow-proxy/ca.crt:/run/monitoring/mlflow-ca.crt:ro
+      - ./.mlflow-proxy/training_job.username:/run/monitoring/mlflow.username:ro
+      - ./.mlflow-proxy/training_job.password:/run/monitoring/mlflow.password:ro
+      - /proc/meminfo:/host/meminfo:ro
+      - /proc/loadavg:/host/loadavg:ro
+    extra_hosts:
+      - "tracking.mlflow.internal:${MLFLOW_DEMO_GATEWAY:-172.21.0.1}"
+    networks: [monitoring, runtime, mlflow]
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=32m,mode=1777"]
+    mem_limit: 192m
+    cpus: 0.25
+    pids_limit: 64
+
+  prometheus:
+    <<: *limits
+    image: prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+      - --storage.tsdb.retention.size=512MB
+      - --query.max-concurrency=2
+      - --query.timeout=10s
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [monitoring, frontend]
+    volumes:
+      - ./monitoring/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - prometheus_data:/prometheus
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+
+  grafana:
+    <<: *limits
+    image: grafana/grafana:13.3.0@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205
+    user: "${MONITORING_UID:-1000}:0"
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [monitoring, frontend]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-monitoring_admin}
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/monitoring/grafana.password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ALERTING_ENABLED: "false"
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_LOG_MODE: console
+    volumes:
+      - ./.monitoring/grafana.password:/run/monitoring/grafana.password:ro
+      - ./.monitoring/grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/mlops_overview.json:/var/lib/grafana/dashboards/mlops_overview.json:ro
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=32m,mode=1777"]
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 128
+
+volumes:
+  prometheus_data: {}
+
+networks:
+  monitoring:
+    internal: true
+  frontend:
+    driver: bridge
+    internal: false
+    driver_opts:
+      com.docker.network.bridge.host_binding_ipv4: "127.0.0.1"
+  runtime:
+    external: true
+    name: airflow-runtime
+  mlflow:
+    external: true
+    name: mlflow-demo-access

@@ -1,0 +1,129 @@
+apiVersion: ray.io/v1alpha1
+kind: RayCluster
+
+metadata:
+  name: mlops-ray
+
+spec:
+  rayVersion: "2.59.0"
+  enableInTreeAutoscaling: false
+
+  headGroupSpec:
+    serviceType: ClusterIP
+
+    rayStartParams:
+      dashboard-host: "0.0.0.0"
+      include-dashboard: "true"
+      num-cpus: "0"
+      object-store-memory: "268435456"
+      memory: "402653184"
+
+    template:
+      metadata:
+        labels:
+          azure.workload.identity/use: "true"
+
+      spec:
+        serviceAccountName: ray-storage-sa
+
+        volumes:
+          - name: ray-shared-memory
+            emptyDir:
+              medium: Memory
+              sizeLimit: "256Mi"
+
+        containers:
+          - name: ray-head
+            image: mlopsacr1793019684.azurecr.io/azure-mlops-ray:2.59.0-dashboard-azure-storage-2
+            imagePullPolicy: IfNotPresent
+
+            env:
+              - name: AZURE_STORAGE_ACCOUNT
+                value: "mlopsstoragegaurav2026"
+              # Ray Client forks before exec; inherited gRPC handlers can crash.
+              - name: GRPC_ENABLE_FORK_SUPPORT
+                value: "false"
+
+            volumeMounts:
+              - name: ray-shared-memory
+                mountPath: /dev/shm
+
+            ports:
+              - containerPort: 6379
+                name: gcs
+              - containerPort: 8265
+                name: dashboard
+              - containerPort: 10001
+                name: client
+
+            resources:
+              requests:
+                cpu: "250m"
+                memory: "2Gi"
+              limits:
+                cpu: "1"
+                memory: "2Gi"
+
+            readinessProbe:
+              exec:
+                command:
+                  - ray
+                  - health-check
+              initialDelaySeconds: 30
+              periodSeconds: 10
+              timeoutSeconds: 5
+              failureThreshold: 6
+
+  workerGroupSpecs:
+    - groupName: small-workers
+      replicas: 1
+
+      rayStartParams:
+        num-cpus: "1"
+        object-store-memory: "268435456"
+        memory: "402653184"
+
+      template:
+        metadata:
+          labels:
+            azure.workload.identity/use: "true"
+
+        spec:
+          serviceAccountName: ray-storage-sa
+
+          volumes:
+            - name: ray-shared-memory
+              emptyDir:
+                medium: Memory
+                sizeLimit: "256Mi"
+
+          containers:
+            - name: ray-worker
+              image: mlopsacr1793019684.azurecr.io/azure-mlops-ray:2.59.0-dashboard-azure-storage-2
+              imagePullPolicy: IfNotPresent
+
+              env:
+                - name: AZURE_STORAGE_ACCOUNT
+                  value: "mlopsstoragegaurav2026"
+
+              volumeMounts:
+                - name: ray-shared-memory
+                  mountPath: /dev/shm
+
+              resources:
+                requests:
+                  cpu: "300m"
+                  memory: "1024Mi"
+                limits:
+                  cpu: "1"
+                  memory: "1Gi"
+
+              readinessProbe:
+                exec:
+                  command:
+                    - ray
+                    - health-check
+                initialDelaySeconds: 30
+                periodSeconds: 10
+                timeoutSeconds: 5
+                failureThreshold: 6

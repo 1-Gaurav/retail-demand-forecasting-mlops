@@ -1,0 +1,70 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ray-xgboost-training
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        azure.workload.identity/use: "true"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: ray-storage-sa
+      containers:
+        - name: ray-training
+          image: mlopsacr1793019684.azurecr.io/azure-mlops-ray:2.59.0-dashboard-azure-storage-import-fix-20261028
+          imagePullPolicy: IfNotPresent
+          command: ["python", "src/train_parallel.py"]
+          args:
+            - "--ray-address"
+            - "ray://mlops-ray-head-svc.default.svc.cluster.local:10001"
+            - "--cpu-budget"
+            - "1"
+            - "--storage-backend"
+            - "azure"
+            - "--model-directory"
+            - "/outputs/models/parallel"
+            - "--results-path"
+            - "/outputs/results/parallel_metrics.csv"
+            - "--mlflow"
+          env:
+            - name: AZURE_STORAGE_ACCOUNT
+              value: mlopsstoragegaurav2026
+            - name: MLFLOW_TRACKING_URI
+              value: https://tracking.mlflow.internal
+            - name: MLFLOW_TRACKING_SERVER_CERT_PATH
+              value: /etc/mlflow-ca/ca.crt
+            - name: MLFLOW_TRACKING_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mlflow-proxy-auth
+                  key: username
+            - name: MLFLOW_TRACKING_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mlflow-proxy-auth
+                  key: password
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "512Mi"
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+          volumeMounts:
+            - name: training-outputs
+              mountPath: /outputs
+            - name: mlflow-private-ca
+              mountPath: /etc/mlflow-ca
+              readOnly: true
+      volumes:
+        - name: training-outputs
+          emptyDir: {}
+        - name: mlflow-private-ca
+          configMap:
+            name: mlflow-private-ca
+            items:
+              - key: ca.crt
+                path: ca.crt

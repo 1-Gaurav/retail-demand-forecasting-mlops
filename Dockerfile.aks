@@ -1,0 +1,9 @@
+FROM mlopsacr1793019684.azurecr.io/azure-mlops-ray:2.59.0-dashboard
+
+WORKDIR /app
+
+RUN python -m pip install --no-cache-dir \
+    azure-identity==1.26.0 \
+    azure-storage-blob==12.31.0
+
+COPY src/ ./src/

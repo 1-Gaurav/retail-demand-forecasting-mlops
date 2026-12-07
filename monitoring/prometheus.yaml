@@ -1,0 +1,14 @@
+global:
+  scrape_interval: 60s
+  scrape_timeout: 5s
+  evaluation_interval: 60s
+
+scrape_configs:
+  - job_name: mlops
+    sample_limit: 2000
+    static_configs:
+      - targets: [collector:9108]
+  - job_name: prometheus
+    sample_limit: 5000
+    static_configs:
+      - targets: [localhost:9090]

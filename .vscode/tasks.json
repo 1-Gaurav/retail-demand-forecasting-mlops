@@ -1,0 +1,20 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Launch Sigmoid MLOps Control Center",
+      "type": "process",
+      "command": "node",
+      "args": ["launcher/cli.mjs"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "windows": {
+        "options": {
+          "cwd": "${workspaceFolder}",
+          "env": { "Path": "${env:LOCALAPPDATA}\\Programs\\NodeJS;${env:Path}" }
+        }
+      },
+      "presentation": { "panel": "dedicated", "reveal": "always" },
+      "problemMatcher": []
+    }
+  ]
+}

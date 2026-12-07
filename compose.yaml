@@ -1,0 +1,84 @@
+name: azure_mlops_mlflow_local
+
+services:
+  postgres:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in the local environment file}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in the local environment file}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the local environment file}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    cpus: 0.5
+    mem_limit: 512m
+
+  mlflow:
+    image: azure-mlops-mlflow-local:3.17.2
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in the local environment file}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in the local environment file}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the local environment file}
+    command:
+      - python
+      - -c
+      - |
+        import os
+        from sqlalchemy import URL
+
+        database_url = URL.create(
+            "postgresql+psycopg2",
+            username=os.environ["POSTGRES_USER"],
+            password=os.environ["POSTGRES_PASSWORD"],
+            host="postgres",
+            port=5432,
+            database=os.environ["POSTGRES_DB"],
+        )
+        os.environ["MLFLOW_BACKEND_STORE_URI"] = database_url.render_as_string(hide_password=False)
+        os.execvp("mlflow", [
+            "mlflow", "server", "--host", "0.0.0.0", "--port", "5000",
+            "--workers", "1", "--serve-artifacts",
+            "--artifacts-destination", "/mlflow/artifacts",
+            "--allowed-hosts", "localhost:*,127.0.0.1:*,mlflow:5000",
+        ])
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks:
+      - default
+      - frontend
+    volumes:
+      - mlflow_artifacts:/mlflow/artifacts
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; response = urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3); assert response.status == 200"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    cpus: 1
+    mem_limit: 2g
+
+volumes:
+  postgres_data:
+  mlflow_artifacts:
+
+networks:
+  default:
+    internal: true
+  frontend:

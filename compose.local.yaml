@@ -1,0 +1,222 @@
+name: azure_mlops_local
+
+x-local-thread-limits: &local-thread-limits
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+
+services:
+  mlflow:
+    image: azure-mlops-mlflow-local:3.17.2
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --workers
+      - "1"
+      - --backend-store-uri
+      - sqlite:////mlflow/mlflow.db
+      - --serve-artifacts
+      - --artifacts-destination
+      - /mlflow/artifacts
+      - --allowed-hosts
+      - "localhost:*,127.0.0.1:*,mlflow:5000"
+    environment:
+      <<: *local-thread-limits
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+    ports: ["127.0.0.1:${MLOPS_MLFLOW_PORT:-5000}:5000"]
+    volumes:
+      - mlflow_data:/mlflow
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=8)"]
+      interval: 15s
+      timeout: 12s
+      retries: 30
+      start_period: 20s
+
+  ray:
+    image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
+    build:
+      context: .
+      dockerfile: Dockerfile.local.airflow
+    entrypoint: [/opt/airflow/mlops-venv/bin/python, /opt/airflow/project/scripts/start_local_ray.py]
+    command:
+      - start
+      - --head
+      - --port=6379
+      - --block
+      - --dashboard-host=0.0.0.0
+      - --dashboard-port=8265
+      - --ray-client-server-port=10001
+      - --metrics-export-port=8081
+      - --object-store-memory=134217728
+      - --num-cpus=${MLOPS_RAY_HEAD_CPUS:-1}
+      # Fixed internal ports let the raylet start while the agents initialize.
+      - --dashboard-agent-listen-port=52365
+      - --dashboard-agent-grpc-port=52366
+      - --runtime-env-agent-port=52367
+    environment:
+      <<: *local-thread-limits
+      # Ray Client spawns per-client processes while gRPC threads are active.
+      GRPC_ENABLE_FORK_SUPPORT: "false"
+      RAY_CLIENT_SERVER_CHECK_CHANNEL_TIMEOUT_S: "120"
+      RAY_agent_register_timeout_ms: "120000"
+      RAY_memory_usage_threshold: "0.95"
+      RAY_min_memory_free_bytes: "67108864"
+    labels:
+      local.mlops.ray-layout: head-v3-${MLOPS_RAY_HEAD_CPUS:-1}
+    cpus: 1
+    mem_limit: ${MLOPS_RAY_HEAD_MEMORY:-1400m}
+    ports: ["127.0.0.1:${MLOPS_RAY_PORT:-8265}:8265"]
+    shm_size: 192m
+    volumes:
+      - ./scripts/start_local_ray.py:/opt/airflow/project/scripts/start_local_ray.py:ro
+      - ./src/multi_model.py:/opt/airflow/project/src/multi_model.py:ro
+      - ./data:/opt/airflow/project/data
+      - ./models:/opt/airflow/project/models
+      - ./results:/opt/airflow/project/results
+    healthcheck:
+      test: [CMD, python, -c, "import json, urllib.request; nodes=json.load(urllib.request.urlopen('http://127.0.0.1:8265/api/v0/nodes', timeout=8)); assert any(node['state']=='ALIVE' and node['is_head_node'] for node in nodes['data']['result']['result'])"]
+      interval: 15s
+      timeout: 12s
+      retries: 30
+      start_period: 30s
+
+  ray-worker:
+    image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
+    entrypoint: [/opt/airflow/mlops-venv/bin/python, /opt/airflow/project/scripts/start_local_ray.py]
+    command:
+      - start
+      - --address=ray:6379
+      - --block
+      - --num-cpus=1
+      - --memory=536870912
+      - --object-store-memory=83886080
+      - --metrics-export-port=8081
+      - --dashboard-agent-listen-port=52365
+      - --dashboard-agent-grpc-port=52366
+      - --runtime-env-agent-port=52367
+      - '--resources={"mlops_worker":1}'
+    environment:
+      <<: *local-thread-limits
+      RAY_agent_register_timeout_ms: "120000"
+      RAY_memory_usage_threshold: "0.95"
+      RAY_min_memory_free_bytes: "67108864"
+    depends_on:
+      ray:
+        condition: service_healthy
+    labels:
+      local.mlops.ray-layout: worker-v2
+    scale: 0
+    cpus: 1
+    mem_limit: 800m
+    shm_size: 128m
+    volumes:
+      - ./scripts/start_local_ray.py:/opt/airflow/project/scripts/start_local_ray.py:ro
+      - ./src/multi_model.py:/opt/airflow/project/src/multi_model.py:ro
+      - ./data:/opt/airflow/project/data:ro
+      - ./models:/opt/airflow/project/models
+      - ./results:/opt/airflow/project/results
+
+  airflow:
+    image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
+    build:
+      context: .
+      dockerfile: Dockerfile.local.airflow
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      ray:
+        condition: service_healthy
+    environment:
+      <<: *local-thread-limits
+      AIRFLOW_HOME: /tmp/airflow
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_REGISTRY_URI: http://mlflow:5000
+      MLOPS_CPU_BUDGET: ${MLOPS_CPU_BUDGET:-2}
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__PARALLELISM: "1"
+      AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT: "120"
+      AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "180"
+      AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+      AIRFLOW__WORKERS__EXECUTION_API_TIMEOUT: "90"
+      RAY_ADDRESS: ray://ray:10001
+      RAY_DASHBOARD_ENABLED: "true"
+      RAY_DASHBOARD_HOST: 0.0.0.0
+      RAY_DASHBOARD_PORT: "8265"
+    ports: ["127.0.0.1:${MLOPS_AIRFLOW_PORT:-8080}:8080"]
+    shm_size: 1gb
+    volumes:
+      - ./data:/opt/airflow/project/data
+      - ./models:/opt/airflow/project/models
+      - ./results:/opt/airflow/project/results
+      - airflow_home:/tmp/airflow
+      - ./dags/mlops_pipeline.py:/opt/airflow/project/dags/mlops_pipeline.py:ro
+      - ./src/preprocess_data.py:/opt/airflow/project/src/preprocess_data.py:ro
+      - ./src/local_pipeline.py:/opt/airflow/project/src/local_pipeline.py:ro
+      - ./src/multi_model.py:/opt/airflow/project/src/multi_model.py:ro
+    healthcheck:
+      test: [CMD, python, -c, "import json, urllib.request; health=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=8)); assert all(health[key]['status']=='healthy' for key in ('metadatabase','scheduler','dag_processor','triggerer'))"]
+      interval: 15s
+      timeout: 12s
+      retries: 30
+      start_period: 90s
+
+  api:
+    image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
+    entrypoint: [/opt/airflow/mlops-venv/bin/uvicorn]
+    command: ["src.api:app", --host, 0.0.0.0, --port, "8000"]
+    depends_on:
+      airflow:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    environment:
+      <<: *local-thread-limits
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    ports: ["127.0.0.1:${MLOPS_API_PORT:-8000}:8000"]
+    volumes:
+      - ./src/api.py:/opt/airflow/project/src/api.py:ro
+      - ./data:/opt/airflow/project/data:ro
+      - ./models:/opt/airflow/project/models:ro
+      - ./results:/opt/airflow/project/results:ro
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=8)"]
+      interval: 15s
+      timeout: 12s
+      retries: 20
+
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    command: [--config.file=/etc/prometheus/prometheus.local.yaml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=7d]
+    ports: ["127.0.0.1:${MLOPS_PROMETHEUS_PORT:-9090}:9090"]
+    volumes:
+      - ./monitoring/prometheus.local.yaml:/etc/prometheus/prometheus.local.yaml:ro
+      - prometheus_data:/prometheus
+    depends_on: [api]
+
+  grafana:
+    image: grafana/grafana:13.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Run demo.sh once to generate the ignored local .env file}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    ports: ["127.0.0.1:${MLOPS_GRAFANA_PORT:-3000}:3000"]
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/local_overview.json:/var/lib/grafana/dashboards/local_overview.json:ro
+    depends_on: [prometheus]
+
+volumes:
+  airflow_home:
+  mlflow_data:
+  prometheus_data:
+  grafana_data:

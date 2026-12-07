@@ -1,0 +1,70 @@
+name: Publish Docker Image to ACR
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acr-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: azure-release
+    timeout-minutes: 30
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to Azure using OIDC
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to Azure Container Registry
+        run: |
+          az acr login --name mlopsacr1793019684
+
+      - name: Prevent existing image tag overwrite
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TAG="cd-${GITHUB_SHA}"
+
+          EXISTING_TAG=$(az acr repository show-tags --name mlopsacr1793019684 --repository azure-mlops-ray --query "[?@=='${TAG}'] | [0]" -o tsv)
+
+          if [ -n "$EXISTING_TAG" ]; then
+            echo "ERROR: Image tag already exists."
+            exit 1
+          fi
+
+          echo "Image tag is available: $TAG"
+
+      - name: Build Docker image
+        run: |
+          IMAGE="mlopsacr1793019684.azurecr.io/azure-mlops-ray:cd-${GITHUB_SHA}"
+          docker build -f Dockerfile.aks -t "$IMAGE" .
+
+      - name: Push Docker image
+        run: |
+          IMAGE="mlopsacr1793019684.azurecr.io/azure-mlops-ray:cd-${GITHUB_SHA}"
+          docker push "$IMAGE"
+
+      - name: Verify published image
+        run: |
+          az acr repository show-tags \
+            --name mlopsacr1793019684 \
+            --repository azure-mlops-ray \
+            --query "[?@=='cd-${GITHUB_SHA}']" \
+            -o table

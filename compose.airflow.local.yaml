@@ -1,0 +1,218 @@
+name: azure_mlops_airflow_local
+
+x-airflow-runtime: &airflow-runtime
+  image: azure-mlops-airflow:3.1.2-local-cli-20261029
+  pull_policy: never
+  profiles: [runtime]
+  user: "${AIRFLOW_LOCAL_UID:-1000}:0"
+  env_file: [.env.airflow.local]
+  environment: &airflow-environment
+    HOME: /home/airflow
+    USER: airflow
+    LOGNAME: airflow
+    AIRFLOW_HOME: /tmp/airflow-local
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api:8080/execution/
+    AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
+  volumes: &airflow-volumes
+    - ./.airflow-postgres/ca.crt:/etc/airflow-db-ca/ca.crt:ro
+    - ./scripts/airflow_runtime.py:/opt/airflow/project/scripts/airflow_runtime.py:ro
+    - ./scripts/start_airflow_local.sh:/opt/airflow/project/scripts/start_airflow_local.sh:ro
+    - ./dags/mlops_pipeline.py:/opt/airflow/project/dags/mlops_pipeline.py:ro
+    - ./.airflow-local/logs:/opt/airflow/logs
+  entrypoint: [/usr/bin/dumb-init, --, /bin/sh, /opt/airflow/project/scripts/start_airflow_local.sh]
+  networks: [metadata, runtime]
+  depends_on:
+    postgres:
+      condition: service_healthy
+  read_only: true
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,size=128m,mode=1777
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: false
+  cpus: 0.75
+  mem_limit: 768m
+  restart: "no"
+  stop_grace_period: 30s
+
+services:
+  postgres:
+    image: postgres:16-bookworm
+    pull_policy: never
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
+    secrets:
+      - postgres_password
+      - postgres_server_key
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./.airflow-postgres/server.crt:/etc/postgresql/server.crt:ro
+      - ./.airflow-postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    tmpfs:
+      - /run/postgresql:rw,nosuid,nodev,size=16m
+    # Copy the new key into tmpfs with PostgreSQL ownership, preserving host files.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        install -o postgres -g postgres -m 0600 /run/secrets/postgres_server_key /run/postgresql/server.key
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+      - --
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/postgresql/server.crt
+      - -c
+      - ssl_key_file=/run/postgresql/server.key
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - max_connections=24
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_parallel_workers_per_gather=0
+      - -c
+      - log_min_error_statement=panic
+      - -c
+      - log_parameter_max_length_on_error=0
+    networks:
+      metadata:
+        aliases: [airflow-postgres]
+    healthcheck:
+      test: [CMD, gosu, postgres, pg_isready, -q, -U, postgres, -d, postgres]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    mem_limit: 512m
+    cpus: 0.5
+    shm_size: 128m
+    restart: "no"
+
+  database-client:
+    image: azure-mlops-airflow:3.1.2-local-cli-20261029
+    pull_policy: never
+    profiles: [tools]
+    user: "${AIRFLOW_LOCAL_UID:-1000}:0"
+    env_file: [.env.airflow.local]
+    environment:
+      AIRFLOW_HOME: /tmp/airflow-database-client
+      # The one-shot Python entrypoint bypasses Airflow's arbitrary-UID setup.
+      HOME: /home/airflow
+      USER: airflow
+      LOGNAME: airflow
+    volumes:
+      - ./.airflow-postgres/ca.crt:/etc/airflow-db-ca/ca.crt:ro
+      - ./scripts/airflow_runtime.py:/opt/airflow/project/scripts/airflow_runtime.py:ro
+      - ./scripts/airflow_local_database.py:/opt/airflow/project/scripts/airflow_local_database.py:ro
+    entrypoint: [python, -B, -m, scripts.airflow_local_database]
+    command: [validate]
+    networks: [metadata]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    cpus: 1
+
+  airflow-api:
+    <<: *airflow-runtime
+    command: [api-server]
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, http://localhost:8080/api/v2/monitor/health]
+      interval: 15s
+      timeout: 5s
+      start_period: 40s
+      retries: 8
+
+  airflow-dag-processor:
+    <<: *airflow-runtime
+    command: [dag-processor]
+    mem_limit: 512m
+    healthcheck:
+      test: [CMD, python, -B, -m, scripts.airflow_runtime, dag-processor-health]
+      interval: 20s
+      timeout: 10s
+      start_period: 40s
+      retries: 6
+
+  airflow-scheduler:
+    <<: *airflow-runtime
+    command: [scheduler]
+    mem_limit: 1g
+    cpus: 1
+    environment:
+      <<: *airflow-environment
+      AZURE_STORAGE_ACCOUNT: mlopsstoragegaurav2026
+      MLOPS_KUBERNETES_CONTEXT: aks-azure-mlops
+      MLOPS_KUBERNETES_NAMESPACE: default
+      KUBECONFIG: /run/kube/config
+      MLFLOW_TRACKING_URI: https://tracking.mlflow.internal
+      MLFLOW_REGISTRY_URI: https://tracking.mlflow.internal
+      MLFLOW_TRACKING_SERVER_CERT_PATH: /etc/mlflow-ca/ca.crt
+      MLFLOW_TRACKING_INSECURE_TLS: "false"
+    volumes:
+      - ./.airflow-postgres/ca.crt:/etc/airflow-db-ca/ca.crt:ro
+      - ./scripts/airflow_runtime.py:/opt/airflow/project/scripts/airflow_runtime.py:ro
+      - ./scripts/start_airflow_local.sh:/opt/airflow/project/scripts/start_airflow_local.sh:ro
+      - ./dags/mlops_pipeline.py:/opt/airflow/project/dags/mlops_pipeline.py:ro
+      - ./.airflow-local/logs:/opt/airflow/logs
+      - ./.airflow-local/data:/opt/airflow/project/data
+      - ./.airflow-local/results:/opt/airflow/project/results
+      - ${HOME}/.azure:/run/azure-login:ro
+      - ${HOME}/.kube/config:/run/kube/config:ro
+      - ./.mlflow-proxy/ca.crt:/etc/mlflow-ca/ca.crt:ro
+      - ./.mlflow-proxy/training_job.username:/run/mlflow-auth/username:ro
+      - ./.mlflow-proxy/training_job.password:/run/mlflow-auth/password:ro
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m,mode=1777
+      - /run/azure-cli:rw,nosuid,nodev,noexec,size=32m,mode=1777
+      - /home/airflow/.kube/cache:rw,nosuid,nodev,size=16m,mode=1777
+    networks: [metadata, runtime, mlflow]
+    extra_hosts:
+      - "tracking.mlflow.internal:${MLFLOW_DEMO_GATEWAY:-172.21.0.1}"
+    healthcheck:
+      test: [CMD, python, -B, -m, scripts.airflow_runtime, scheduler-health]
+      interval: 20s
+      timeout: 10s
+      start_period: 40s
+      retries: 6
+
+volumes:
+  postgres_data:
+    name: azure_mlops_airflow_local_postgres_data
+
+networks:
+  metadata:
+    name: airflow-metadata
+    internal: true
+  runtime:
+    name: airflow-runtime
+  mlflow:
+    external: true
+    name: mlflow-demo-access
+
+secrets:
+  postgres_password:
+    file: ./.airflow-postgres/postgres.password
+  postgres_server_key:
+    file: ./.airflow-postgres/server.key

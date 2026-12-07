@@ -1,0 +1,44 @@
+name: Render smoke checks
+
+"on":
+  workflow_run:
+    workflows: ["MLOps CI"]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  smoke:
+    if: >-
+      vars.RENDER_API_URL != '' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      API_URL: ${{ vars.RENDER_API_URL }}
+      EXPECTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Wait for Render to serve the checked commit
+        run: |
+          for attempt in {1..25}; do
+            if curl -fsS --max-time 20 "${API_URL%/}/health" | jq -e --arg sha "$EXPECTED_COMMIT" '.status == "ok" and .models == 100 and .commit == $sha'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+      - name: Verify trained-model inference
+        run: |
+          for sku in SKU_001 SKU_100; do
+            payload=$(jq -nc --arg sku "$sku" '{sku_id:$sku,price:20,promotion:0,history:[50,51,52,49,48,50,52,50,51,52,49,48,50,52]}')
+            curl -fsS --max-time 20 "${API_URL%/}/predict" -H 'Content-Type: application/json' -d "$payload" |
+              jq -e --arg sku "$sku" '.sku_id == $sku and .model == "SKU XGBoost" and (.predicted_sales | type == "number") and .predicted_sales >= 0'
+          done
+      - name: Verify frontend, docs, and historical evaluation
+        run: |
+          curl -fsS --max-time 20 "${API_URL%/}/" | grep -F '/app.js'
+          curl -fsS --max-time 20 "${API_URL%/}/docs" | grep -F 'Swagger UI'
+          curl -fsS --max-time 20 "${API_URL%/}/api/results?sku=SKU_100" |
+            jq -e '.result.selected == "SKU_100" and (.result.skus | length) == 100 and (.result.samples | length) > 0'

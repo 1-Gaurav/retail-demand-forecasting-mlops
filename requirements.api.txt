@@ -1,0 +1,13 @@
+# Runtime dependencies for the local FastAPI prediction and metrics service.
+numpy==2.5.5
+pandas==3.1.2
+xgboost==3.4.1
+scikit-learn==1.9.1
+joblib==1.6.0
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+prometheus-client==0.26.0
+mlflow==3.17.2
+prophet==1.5.0
+matplotlib==3.10.1
+openpyxl==3.1.5

@@ -1,0 +1,18 @@
+FROM python:3.13-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    MLFLOW_DISABLE_AGENT_HINT=1
+
+RUN python -m pip install --no-cache-dir \
+    mlflow==3.17.2 \
+    psycopg2-binary==2.9.13 \
+    azure-storage-blob==12.31.0 \
+    azure-identity==1.26.0
+
+RUN useradd --create-home --uid 10001 mlflow \
+    && mkdir -p /mlflow \
+    && chown mlflow:mlflow /mlflow
+
+WORKDIR /mlflow
+USER mlflow

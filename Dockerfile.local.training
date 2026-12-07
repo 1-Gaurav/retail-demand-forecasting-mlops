@@ -1,0 +1,8 @@
+FROM azure-mlops-airflow-local:3.1.2
+RUN /opt/airflow/mlops-venv/bin/pip install --timeout 90 --retries 5 --no-cache-dir \
+    prophet==1.5.0 openpyxl==3.1.5 "python-dateutil<3"
+COPY --chown=airflow:root requirements.torch-cpu.txt /tmp/requirements.torch-cpu.txt
+RUN /opt/airflow/mlops-venv/bin/pip install --timeout 90 --retries 5 --no-cache-dir \
+    --index-url https://download.pytorch.org/whl/cpu -r /tmp/requirements.torch-cpu.txt \
+    && /opt/airflow/mlops-venv/bin/pip check
+COPY --chown=airflow:root src/ /opt/airflow/project/src/

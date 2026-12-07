@@ -1,0 +1,311 @@
+# Preparation only: image publication, database, Secrets, CA, and federation are prerequisites.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: airflow-sa
+  namespace: default
+  annotations:
+    # Public client ID of the existing Blob identity; a NEW subject federation is required.
+    azure.workload.identity/client-id: f5cdd0f6-a93d-4389-aa8a-e33092243560
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: airflow-training-jobs
+  namespace: default
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: airflow-training-jobs
+  namespace: default
+subjects:
+  - kind: ServiceAccount
+    name: airflow-sa
+    namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: airflow-training-jobs
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-config
+  namespace: default
+data:
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "True"
+  AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+  AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "False"
+  AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/project/dags
+  AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api.default.svc.cluster.local:8080/execution/
+  AIRFLOW__CORE__PARALLELISM: "1"
+  AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "1"
+  AIRFLOW__DATABASE__SQL_ALCHEMY_POOL_SIZE: "2"
+  AIRFLOW__DATABASE__SQL_ALCHEMY_MAX_OVERFLOW: "1"
+  AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "True"
+  AIRFLOW__SCHEDULER__SCHEDULER_HEALTH_CHECK_SERVER_PORT: "8974"
+  AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
+  AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
+  PGSSLROOTCERT: /etc/airflow-db-ca/ca.crt
+  MLOPS_PROJECT_ROOT: /opt/airflow/project
+  MLOPS_PYTHON_EXECUTABLE: /opt/airflow/mlops-venv/bin/python
+  MLOPS_KUBERNETES_NAMESPACE: default
+  AZURE_STORAGE_ACCOUNT: mlopsstoragegaurav2026
+  MLFLOW_TRACKING_URI: https://tracking.mlflow.internal
+  MLFLOW_REGISTRY_URI: https://tracking.mlflow.internal
+  MLFLOW_TRACKING_INSECURE_TLS: "false"
+  MLFLOW_TRACKING_SERVER_CERT_PATH: /etc/mlflow-ca/ca.crt
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: airflow-workspace
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: managed-csi
+  resources:
+    requests:
+      storage: 8Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: airflow-api
+  namespace: default
+spec:
+  type: ClusterIP
+  selector:
+    app: airflow
+  ports:
+    - name: api
+      port: 8080
+      targetPort: api
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow
+  namespace: default
+spec:
+  replicas: 1
+  # LocalExecutor and the RWO workspace must not overlap during an update.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: airflow
+  template:
+    metadata:
+      labels:
+        app: airflow
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: airflow-sa
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 50000
+        runAsGroup: 0
+        fsGroup: 0
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: initialize-airflow
+          image: mlopsacr1793019684.azurecr.io/azure-mlops-airflow:3.1.2-local-validated-20261029
+          imagePullPolicy: IfNotPresent
+          command: [bash, -ec]
+          args:
+            - |
+              mkdir -p /workspace/data /workspace/results /workspace/logs
+              exec python scripts/airflow_runtime.py initialize
+          envFrom:
+            - configMapRef:
+                name: airflow-config
+            - secretRef:
+                name: airflow-runtime
+            - secretRef:
+                name: airflow-admin
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext: &container_security
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+            - name: database-ca
+              mountPath: /etc/airflow-db-ca
+              readOnly: true
+      containers:
+        - name: api-server
+          image: mlopsacr1793019684.azurecr.io/azure-mlops-airflow:3.1.2-local-validated-20261029
+          imagePullPolicy: IfNotPresent
+          command: [python, scripts/airflow_runtime.py, api-server]
+          envFrom: &runtime_environment
+            - configMapRef:
+                name: airflow-config
+            - secretRef:
+                name: airflow-runtime
+          ports:
+            - name: api
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: 250m
+              memory: 768Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext: *container_security
+          startupProbe:
+            tcpSocket:
+              port: api
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            tcpSocket:
+              port: api
+            periodSeconds: 30
+            failureThreshold: 5
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import json, urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=5); assert json.load(response)['metadatabase']['status'] == 'healthy'"
+            timeoutSeconds: 10
+            periodSeconds: 20
+          volumeMounts: &runtime_mounts
+            - name: workspace
+              mountPath: /opt/airflow/project/data
+              subPath: data
+            - name: workspace
+              mountPath: /opt/airflow/project/results
+              subPath: results
+            - name: workspace
+              mountPath: /opt/airflow/logs
+              subPath: logs
+            - name: database-ca
+              mountPath: /etc/airflow-db-ca
+              readOnly: true
+            - name: mlflow-ca
+              mountPath: /etc/mlflow-ca
+              readOnly: true
+        - name: scheduler
+          image: mlopsacr1793019684.azurecr.io/azure-mlops-airflow:3.1.2-local-validated-20261029
+          imagePullPolicy: IfNotPresent
+          command: [python, scripts/airflow_runtime.py, scheduler]
+          envFrom: *runtime_environment
+          env:
+            - name: MLFLOW_TRACKING_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mlflow-proxy-auth
+                  key: username
+            - name: MLFLOW_TRACKING_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mlflow-proxy-auth
+                  key: password
+          ports:
+            - name: scheduler-health
+              containerPort: 8974
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          securityContext: *container_security
+          startupProbe:
+            httpGet:
+              path: /health
+              port: scheduler-health
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: scheduler-health
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: scheduler-health
+            periodSeconds: 20
+            timeoutSeconds: 5
+          volumeMounts: *runtime_mounts
+        - name: dag-processor
+          image: mlopsacr1793019684.azurecr.io/azure-mlops-airflow:3.1.2-local-validated-20261029
+          imagePullPolicy: IfNotPresent
+          command: [python, scripts/airflow_runtime.py, dag-processor]
+          envFrom: *runtime_environment
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: 500m
+              memory: 768Mi
+          securityContext: *container_security
+          startupProbe:
+            exec:
+              command: [airflow, jobs, check, --job-type, DagProcessorJob, --local]
+            timeoutSeconds: 20
+            periodSeconds: 20
+            failureThreshold: 15
+          livenessProbe:
+            exec:
+              command: [airflow, jobs, check, --job-type, DagProcessorJob, --local]
+            timeoutSeconds: 20
+            periodSeconds: 60
+            failureThreshold: 5
+          readinessProbe:
+            exec:
+              command: [airflow, jobs, check, --job-type, DagProcessorJob, --local]
+            timeoutSeconds: 20
+            periodSeconds: 60
+          volumeMounts: *runtime_mounts
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: airflow-workspace
+        - name: database-ca
+          configMap:
+            name: airflow-db-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: mlflow-ca
+          configMap:
+            name: mlflow-private-ca
+            items:
+              - key: ca.crt
+                path: ca.crt

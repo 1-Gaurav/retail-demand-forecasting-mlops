@@ -1,0 +1,85 @@
+name: Validate AKS Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    environment: azure-release
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Validate approved image reference
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE=$(cat k8s/releases/approved-image.txt)
+
+          [[ "$IMAGE" =~ ^mlopsacr1793019684\.azurecr\.io/azure-mlops-ray@sha256:[a-f0-9]{64}$ ]]
+
+          echo "Approved image digest format: PASS"
+
+      - name: Login to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify image in ACR
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          IMAGE=$(cat k8s/releases/approved-image.txt)
+          DIGEST="${IMAGE##*@}"
+
+          ACTUAL=$(az acr repository show \
+            --name mlopsacr1793019684 \
+            --image "azure-mlops-ray@$DIGEST" \
+            --query digest -o tsv)
+
+          test "$ACTUAL" = "$DIGEST"
+
+          echo "ACR digest verification: PASS"
+
+      - name: Validate Kubernetes YAML
+        shell: bash
+        run: |
+          python3 -m pip install --disable-pip-version-check pyyaml
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          for filename in [
+              "k8s/ray-cluster-aks.yaml",
+              "k8s/mlops-deploy-rbac.yaml",
+          ]:
+              documents = list(
+                  yaml.safe_load_all(Path(filename).read_text())
+              )
+              assert documents
+              assert all(
+                  isinstance(doc, dict) and
+                  "apiVersion" in doc and
+                  "kind" in doc
+                  for doc in documents
+              )
+              print(f"PASS: {filename}")
+          PY
+
+      - name: Release validation completed
+        run: echo "Validation only. No AKS deployment performed."

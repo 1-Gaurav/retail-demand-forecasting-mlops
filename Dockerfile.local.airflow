@@ -1,0 +1,36 @@
+FROM apache/airflow:3.1.2-python3.12
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/airflow/project /opt/airflow/mlops-venv \
+    && mkdir -p /tmp/airflow \
+    && chown -R airflow:root /opt/airflow/project /opt/airflow/mlops-venv /tmp/airflow
+
+USER airflow
+WORKDIR /opt/airflow/project
+
+COPY --chown=airflow:root requirements.local.txt /opt/airflow/project/requirements.local.txt
+COPY --chown=airflow:root requirements.torch-cpu.txt /opt/airflow/project/requirements.torch-cpu.txt
+
+RUN python -m venv /opt/airflow/mlops-venv \
+    && /opt/airflow/mlops-venv/bin/pip install --no-cache-dir -r requirements.local.txt \
+    && /opt/airflow/mlops-venv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu -r requirements.torch-cpu.txt \
+    && /opt/airflow/mlops-venv/bin/pip check
+
+COPY --chown=airflow:root src/ /opt/airflow/project/src/
+COPY --chown=airflow:root dags/ /opt/airflow/project/dags/
+COPY --chown=airflow:root scripts/validate_local_run.py /opt/airflow/project/scripts/validate_local_run.py
+
+ENV AIRFLOW__CORE__LOAD_EXAMPLES=False \
+    AIRFLOW__CORE__DAGS_FOLDER=/opt/airflow/project/dags \
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=True \
+    MLOPS_PROJECT_ROOT=/opt/airflow/project \
+    MLOPS_PYTHON_EXECUTABLE=/opt/airflow/mlops-venv/bin/python \
+    PYTHONPATH=/opt/airflow/project \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 8080 8265
+CMD ["airflow", "standalone"]

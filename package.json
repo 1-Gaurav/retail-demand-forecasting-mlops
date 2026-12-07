@@ -1,0 +1,19 @@
+{
+  "name": "sigmoid-mlops-control-center",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "launcher": "node launcher/cli.mjs",
+    "launcher:build": "node launcher/build.mjs",
+    "launcher:test": "node --test launcher/*.test.mjs"
+  },
+  "dependencies": {
+    "fflate": "0.8.2",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "simple-icons": "14.15.0"
+  },
+  "devDependencies": { "esbuild-wasm": "0.25.12" }
+}

@@ -1,0 +1,82 @@
+apiVersion: ray.io/v1alpha1
+kind: RayCluster
+metadata:
+  name: mlops-ray
+spec:
+  rayVersion: "2.59.0"
+  enableInTreeAutoscaling: false
+  headGroupSpec:
+    serviceType: ClusterIP
+    rayStartParams:
+      dashboard-host: "0.0.0.0"
+      object-store-memory: "268435456"
+      memory: "402653184"
+    template:
+      spec:
+        volumes:
+          - name: ray-shared-memory
+            emptyDir:
+              medium: Memory
+              sizeLimit: "256Mi"
+        containers:
+          - name: ray-head
+            image: azure-mlops-ray:2.59.0
+            imagePullPolicy: Never
+            volumeMounts:
+              - name: ray-shared-memory
+                mountPath: /dev/shm
+            ports:
+              - containerPort: 6379
+                name: gcs
+              - containerPort: 8265
+                name: dashboard
+              - containerPort: 10001
+                name: client
+            resources:
+              requests:
+                cpu: "500m"
+                memory: "768Mi"
+              limits:
+                cpu: "1"
+                memory: "1Gi"
+            readinessProbe:
+              exec:
+                command: ["ray", "health-check"]
+              initialDelaySeconds: 30
+              periodSeconds: 10
+              timeoutSeconds: 5
+              failureThreshold: 6
+  workerGroupSpecs:
+    - groupName: small-workers
+      replicas: 1
+      rayStartParams:
+        object-store-memory: "268435456"
+        memory: "402653184"
+      template:
+        spec:
+          volumes:
+            - name: ray-shared-memory
+              emptyDir:
+                medium: Memory
+                sizeLimit: "256Mi"
+          containers:
+            - name: ray-worker
+              image: azure-mlops-ray:2.59.0
+              imagePullPolicy: Never
+              volumeMounts:
+                - name: ray-shared-memory
+                  mountPath: /dev/shm
+              resources:
+                requests:
+                  cpu: "500m"
+                  memory: "768Mi"
+                limits:
+                  cpu: "1"
+                  memory: "1Gi"
+              readinessProbe:
+                exec:
+                  command: ["ray", "health-check"]
+                initialDelaySeconds: 30
+                periodSeconds: 10
+                timeoutSeconds: 5
+                failureThreshold: 6
