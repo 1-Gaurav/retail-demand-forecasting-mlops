@@ -1,0 +1,15 @@
+*
+!package.json
+!package-lock.json
+!requirements.render.txt
+!launcher/
+!launcher/build.mjs
+!launcher/index.html
+!launcher/main.jsx
+!launcher/style.css
+!launcher/public/
+!launcher/public/sigmoid-logo.png
+!scripts/
+!scripts/render_models.py
+!src/
+!src/render_api.py

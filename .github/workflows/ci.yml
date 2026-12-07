@@ -109,7 +109,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        dockerfile: [Dockerfile, Dockerfile.airflow, Dockerfile.local.airflow]
+        dockerfile: [Dockerfile, Dockerfile.local.api, Dockerfile.airflow, Dockerfile.local.airflow]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,3 +122,21 @@ jobs:
         run: >-
           docker build --file "$RUNNER_TEMP/mlops-build-context/$DOCKERFILE"
           --tag mlops-ci:validation "$RUNNER_TEMP/mlops-build-context"
+      - name: Verify the production image serves the frontend and a forecast
+        if: matrix.dockerfile == 'Dockerfile'
+        run: |
+          container=$(docker run --rm --detach --memory 512m --cpus 0.1 \
+            -e PORT=8081 -p 127.0.0.1::8081 mlops-ci:validation)
+          trap 'docker logs "$container"; docker stop "$container" >/dev/null' EXIT
+          port=$(docker port "$container" 8081/tcp | cut -d: -f2)
+          origin="http://127.0.0.1:$port"
+          curl --fail --silent --show-error --retry 15 --retry-delay 3 --retry-connrefused \
+            --max-time 5 "$origin/health" | jq -e '.status == "ok" and .models == 100'
+          curl -fsS "$origin/" | grep -F '/app.js'
+          curl -fsS "$origin/app.js" -o /dev/null
+          curl -fsS "$origin/app.css" -o /dev/null
+          curl -fsS "$origin/sigmoid-logo.png" -o /dev/null
+          curl -fsS "$origin/docs" | grep -F 'Swagger UI'
+          curl -fsS "$origin/predict" -H 'Content-Type: application/json' \
+            -d '{"sku_id":"SKU_001","price":20,"promotion":0,"forecast_date":"2026-12-07","history":[50,51,52,53,54,55,56,57,58,59,60,61,62,63]}' |
+            jq -e '.model == "SKU XGBoost" and (.predicted_sales | type == "number")'

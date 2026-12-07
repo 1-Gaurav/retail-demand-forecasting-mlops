@@ -23,7 +23,7 @@ def test_ci_has_no_credentials_or_privileged_pull_request_trigger():
     assert config['permissions'] == {'contents': 'read'}
     assert config['jobs']['docker-build']['needs'] == 'checks'
     assert config['jobs']['docker-build']['strategy']['matrix']['dockerfile'] == [
-        'Dockerfile', 'Dockerfile.airflow', 'Dockerfile.local.airflow',
+        'Dockerfile', 'Dockerfile.local.api', 'Dockerfile.airflow', 'Dockerfile.local.airflow',
     ]
     text = (ROOT / '.github/workflows/ci.yml').read_text()
     assert 'secrets.' not in text and 'id-token:' not in text
@@ -60,10 +60,14 @@ def test_actions_are_sha_pinned_and_checkout_cannot_persist_credentials(filename
 def test_build_context_excludes_credentials_and_uses_a_new_synthetic_csv(monkeypatch, tmp_path):
     source = tmp_path / 'source'
     source.mkdir()
-    files = ['Dockerfile', 'Dockerfile.airflow', 'Dockerfile.local.airflow',
+    files = ['Dockerfile', 'Dockerfile.dockerignore', 'Dockerfile.local.api',
+             'Dockerfile.airflow', 'Dockerfile.local.airflow',
              'Dockerfile.airflow.dockerignore', '.dockerignore', 'requirements.txt',
              'requirements.api.txt', 'requirements.airflow.txt', 'requirements.local.txt',
-             'requirements.torch-cpu.txt',
+             'requirements.torch-cpu.txt', 'requirements.render.txt',
+             'package.json', 'package-lock.json', 'launcher/build.mjs', 'launcher/index.html',
+             'launcher/main.jsx', 'launcher/style.css', 'launcher/public/sigmoid-logo.png',
+             'scripts/render_models.py',
              'dags/mlops_pipeline.py', 'k8s/train-ray-aks-job.yaml', 'scripts/airflow_runtime.py',
              'scripts/validate_local_run.py', 'src/main.py']
     for name in files:

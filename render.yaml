@@ -1,32 +1,9 @@
 services:
-  - name: retail-sku-forecast-api
+  - name: retail-demand-forecasting-mlops
     type: web
-    runtime: python
+    runtime: docker
     plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
     autoDeployTrigger: checksPass
-    buildCommand: >-
-      pip install --only-binary=:all: -r requirements.render.txt &&
-      npm ci && npm run launcher:build -- --public &&
-      python -m scripts.render_models fetch &&
-      python -m scripts.render_models fetch-history
-    startCommand: uvicorn src.render_api:app --host 0.0.0.0 --port $PORT --limit-concurrency 12
     healthCheckPath: /health
-    envVars:
-      - key: PYTHON_VERSION
-        value: "3.13.11"
-      - key: NODE_VERSION
-        value: "24.22.1"
-      - key: FORECAST_PUBLIC_UI
-        value: "1"
-      - key: FORECAST_BUNDLE_URL
-        sync: false
-      - key: FORECAST_BUNDLE_SHA256
-        sync: false
-      - key: FORECAST_HISTORY_URL
-        sync: false
-      - key: FORECAST_HISTORY_SHA256
-        sync: false
-      - key: OMP_NUM_THREADS
-        value: "1"
-      - key: OPENBLAS_NUM_THREADS
-        value: "1"

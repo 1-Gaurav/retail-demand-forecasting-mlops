@@ -87,10 +87,14 @@ def prepare_build_context(destination):
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=False)
     files = [
-        'Dockerfile', 'Dockerfile.airflow', 'Dockerfile.local.airflow',
+        'Dockerfile', 'Dockerfile.dockerignore', 'Dockerfile.local.api',
+        'Dockerfile.airflow', 'Dockerfile.local.airflow',
         'Dockerfile.airflow.dockerignore', '.dockerignore', 'requirements.txt',
         'requirements.api.txt', 'requirements.airflow.txt', 'requirements.local.txt',
-        'requirements.torch-cpu.txt',
+        'requirements.torch-cpu.txt', 'requirements.render.txt',
+        'package.json', 'package-lock.json', 'launcher/build.mjs', 'launcher/index.html',
+        'launcher/main.jsx', 'launcher/style.css', 'launcher/public/sigmoid-logo.png',
+        'scripts/render_models.py',
         'dags/mlops_pipeline.py', 'k8s/train-ray-aks-job.yaml',
         'scripts/airflow_runtime.py', 'scripts/validate_local_run.py',
     ]

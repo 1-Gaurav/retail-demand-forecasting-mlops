@@ -109,20 +109,18 @@ containing `render.yaml`.
 
 ## Render Deployment
 
-1. Use this inner directory as the Git repository root. Scan the staged source
-   and every Git ref before pushing. Review and rotate any exposed credential.
-   Workstation configuration, credentials, datasets, model files, and raw CI
-   reports belong outside the public repository.
-2. Export the verified run in the existing training environment:
-   `python -m scripts.render_models export results/airflow_f9b4c9a300c84258b5a10cdf7ceb7315`.
-   Export the presentation snapshot with
-   `node launcher/export-public-results.mjs airflow_f9b4c9a300c84258b5a10cdf7ceb7315`.
-   Attach `results/render-models.zip` and `results/render-history.json.gz` to one
-   versioned public GitHub Release. Use each asset's HTTPS download URL and SHA-256
-   for the Blueprint's `FORECAST_BUNDLE_*` and `FORECAST_HISTORY_*` variables.
-3. Confirm GitHub Actions checks, then connect the repository to Render as a
-   Blueprint using `render.yaml`. Select the free instance. The build retrieves and
-   verifies the bundle. The runtime uses the bundled files after each restart.
+1. The existing Render Free service uses branch `main`, the repository root
+   as its Docker context, and `./Dockerfile`. Leave Docker Command empty so the
+   image starts `src.render_api:app` on Render's assigned `PORT`. The Blueprint
+   describes the same service and uses `/health` as the readiness check.
+2. The Dockerfile builds the existing React frontend and downloads the pinned
+   public GitHub Release assets. It verifies both SHA-256 checksums and copies
+   the frontend into the final Python image. The service runs independently
+   of local Docker, Airflow, and MLflow.
+3. For a new model release, export and review both assets using
+   `python -m scripts.render_models export <verified-run-directory>` and
+   `node launcher/export-public-results.mjs <verified-run-id>`. Publish the
+   assets and update the paired release URL and checksum build arguments.
 4. Set the GitHub Actions repository variable `RENDER_API_URL` to the assigned
    HTTPS origin. The app and API share that origin, so browser requests require
    no cross-origin permissions. `FORECAST_FRONTEND_ORIGIN` is optional for
@@ -918,12 +916,12 @@ before requesting any training trigger. No publication or deployment occurred.
 
 Docker packages an application and the software it needs into an **image**. A **container** is a running instance of that image. The image makes this project's Python environment consistent across machines. Later, Kubernetes can run the same image in managed containers; this phase does not deploy it.
 
-The `Dockerfile` starts from the official Python 3.13 slim image, installs the project dependencies, and copies only `requirements.txt` and `src/` into `/app`. It does not include Airflow, local virtual environments, datasets, models, or results. `.dockerignore` keeps those files out of the build context, so generated datasets are mounted when needed instead of copied into the image.
+The local API image uses `Dockerfile.local.api`. It includes the runtime dependencies for the local MLflow-backed prediction service. The root `Dockerfile` packages the standalone Render API and frontend.
 
 Build the local image from the project root:
 
 ```bash
-docker build -t azure-mlops .
+docker build -f Dockerfile.local.api -t azure-mlops .
 ```
 
 Run the basic application command:
@@ -1016,7 +1014,7 @@ Each Pod requests 768 MiB and is limited to 1 GiB of memory. Ray gets 256 MiB fo
 Build the image and start Minikube from the project root:
 
 ```bash
-docker build -t azure-mlops-ray:2.59.0 .
+docker build -f Dockerfile.local.training -t azure-mlops-ray:2.59.0 .
 minikube start --cpus=2 --memory=4096
 minikube image load azure-mlops-ray:2.59.0
 ```
