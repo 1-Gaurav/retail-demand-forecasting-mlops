@@ -90,6 +90,7 @@ def prepare_build_context(destination):
         'Dockerfile', 'Dockerfile.airflow', 'Dockerfile.local.airflow',
         'Dockerfile.airflow.dockerignore', '.dockerignore', 'requirements.txt',
         'requirements.api.txt', 'requirements.airflow.txt', 'requirements.local.txt',
+        'requirements.torch-cpu.txt',
         'dags/mlops_pipeline.py', 'k8s/train-ray-aks-job.yaml',
         'scripts/airflow_runtime.py', 'scripts/validate_local_run.py',
     ]
