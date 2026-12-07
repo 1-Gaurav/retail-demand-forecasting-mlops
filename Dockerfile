@@ -24,7 +24,9 @@ ARG FORECAST_HISTORY_URL=https://github.com/1-Gaurav/retail-demand-forecasting-m
 ARG FORECAST_HISTORY_SHA256=ebf93ea8eadd69e0ecd14f559f8aa40ef0cfa03d7f454c991268e8c352f468c6
 
 COPY scripts/render_models.py scripts/
-RUN python -m scripts.render_models fetch && python -m scripts.render_models fetch-history
+RUN python -m scripts.render_models fetch \
+    && python -m scripts.render_models fetch-history \
+    && chmod 0444 results/render-models.zip results/render-history.json.gz
 
 COPY src/render_api.py src/
 COPY --from=frontend /app/.launcher/public-ui/ .launcher/public-ui/
