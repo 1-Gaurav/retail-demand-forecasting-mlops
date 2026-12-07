@@ -16,7 +16,6 @@ from xgboost import Booster
 
 from scripts.render_models import BUNDLE, HISTORY, MEMBERS, check_bundle, read_history
 
-
 PUBLIC_UI = Path(".launcher/public-ui")
 PUBLIC_FILES = {"app.css", "app.js", "sigmoid-logo.png"}
 

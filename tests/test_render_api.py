@@ -1,8 +1,8 @@
 """HTTP validation and optional parity checks against trained artifacts."""
 import json
 import os
-from pathlib import Path
 import socket
+from pathlib import Path
 from threading import Thread
 from time import monotonic, sleep
 from urllib.error import HTTPError
@@ -14,7 +14,6 @@ import uvicorn
 from xgboost import Booster
 
 from src import render_api
-
 
 PAYLOAD = {"sku_id": "SKU_001", "price": 20, "promotion": 0,
            "forecast_date": "2026-12-07", "history": list(range(50, 64))}
