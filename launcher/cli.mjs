@@ -134,8 +134,8 @@ async function main() {
     return;
   }
   await action('start');
-  openBrowser(frontendUrl);
   await waitForAction();
+  openBrowser(frontendUrl);
   console.log(`Infrastructure ready in ${((performance.now() - started) / 1000).toFixed(2)} s. ${frontendUrl}`);
 }
 

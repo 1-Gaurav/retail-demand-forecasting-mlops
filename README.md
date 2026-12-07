@@ -189,7 +189,15 @@ Run these commands from the outer project folder. The nested project folder also
 | `bash demo.sh --status` | Checks the live service endpoints and prediction frontend. Exits with an error if any are unavailable. |
 | `bash demo.sh --retrain` | Starts or checks the infrastructure, then requests a fresh Airflow pipeline in the background. |
 | `bash demo.sh --stop` | Stops the Compose containers and retains their volumes. Refuses to interrupt an active pipeline. |
-| `start.bat` | Starts the infrastructure from Windows. Double-click it or run it in a terminal. |
+| `.\start.bat` | Starts the stack from Windows PowerShell or File Explorer using native Windows Node.js. |
+| `.\start.ps1 --status` | Checks readiness in Windows environments that permit PowerShell scripts. |
+
+On Windows, use `start.bat` from either the outer workspace folder or this
+repository. It resolves the project path from its own location. The launcher
+waits for the Docker Linux engine and existing service endpoints, then opens
+the Control Center. Docker Desktop can continue to use its internal WSL
+backend. Starting an Ubuntu shell is unnecessary for this entry point.
+The batch launcher works when Windows blocks unsigned PowerShell scripts.
 
 The local Control Center opens at `http://localhost:4173/`. Use its existing dashboard links to reach Airflow, MLflow, Ray, Grafana, Prometheus, and FastAPI. Click **Run New Pipeline** or use `bash demo.sh --retrain` to request training. Airflow runs training in the background, and the frontend shows new forecast reports after verification. Normal startup leaves the Airflow run count unchanged. Set `MLOPS_RAY_WORKERS=2` for the verified four-CPU Docker host configuration.
 
