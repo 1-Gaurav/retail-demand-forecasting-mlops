@@ -163,8 +163,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings > div { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); min-height: 65px; flex-wrap: wrap; }
 .settings > div > :first-child { margin-right: auto; }
 .settings input { width: min(180px, 40vw); }
-.live-forecast > p { margin-block: 10px; }
-.live-forecast output { display: block; margin-top: 12px; }
 .alert { padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; border: 1px solid var(--bad); border-radius: 7px; background: var(--panel); }
 .alert button { background: none; border: 0; color: inherit; font-size: 1.3rem; }
 .overlay { position: fixed; z-index: 2; inset: 0; display: grid; place-items: center; background: #0009; padding: 15px; }

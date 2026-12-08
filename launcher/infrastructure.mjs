@@ -342,6 +342,12 @@ export function createInfrastructure(root, log, progress) {
       states = await containers();
       await refreshRayPlan(requestedWorkers);
     }
+    if (!restart && await activePipeline(states)) {
+      currentHealth = await health(states);
+      onHealth(currentHealth);
+      followLogs();
+      return true;
+    }
     if (restart) {
       await forbidActivePipeline(states);
       progress('restart', 'Stopping project services and preserving their volumes');
@@ -359,12 +365,15 @@ export function createInfrastructure(root, log, progress) {
           await run(compose('stop', 'ray-worker'), { timeout: 120000 });
         }
         await run(compose('up', '-d', '--no-build', ...scale, 'ray', 'ray-worker'), { live: true, timeout: 600000 });
+        states = await containers();
       }
     }
-    if (!restart && states.airflow?.State === 'running' && states.airflow.Health === 'unhealthy') {
+    const unhealthy = services.filter(({ id }) => states[id]?.State === 'running' && states[id].Health === 'unhealthy');
+    if (!restart && unhealthy.length) {
       await forbidActivePipeline(states);
-      progress('services', 'Restarting unhealthy Airflow and preserving its metadata volume');
-      await run(compose('restart', '--timeout', '30', 'airflow'), { live: true, timeout: 240000 });
+      progress('services', 'Restarting unhealthy services: ' + unhealthy.map(service => service.name).join(', '));
+      await run(compose('restart', '--no-deps', '--timeout', '30', ...unhealthy.map(service => service.id)),
+        { live: true, timeout: 240000 });
     }
     progress('services', `Starting project services and ${rayPlan.workers} Ray worker nodes`);
     await run(compose('up', '-d', '--no-build', '--no-recreate', ...scale),

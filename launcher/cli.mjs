@@ -37,7 +37,7 @@ async function connect() {
     for (;;) {
       const state = await get('/api/state');
       if (state.pipelineOperation || state.operation === 'pipeline') {
-        throw new Error('Wait for the previous control center to finish the pipeline.');
+        return false;
       }
       if (!state.operation) break;
       await delay(500);
@@ -102,7 +102,13 @@ async function main() {
   if (process.argv.length > 3 || (flag && !['--status', '--stop', '--retrain'].includes(flag))) {
     throw new Error('Usage: bash demo.sh [--status|--stop|--retrain]');
   }
-  await connect();
+  const connected = await connect();
+  if (connected === false) {
+    if (flag) throw new Error('Wait for the previous control center to finish the pipeline.');
+    openBrowser(frontendUrl);
+    console.log(`Reusing the running frontend while Airflow is active. ${frontendUrl}`);
+    return;
+  }
   if (flag === '--status') {
     const { services, frontend } = await action('refresh');
     for (const service of [...services, frontend]) {
@@ -133,11 +139,16 @@ async function main() {
     console.log('Infrastructure containers stopped. Existing containers and volumes are retained.');
     return;
   }
-  await action('start');
-  await waitForAction();
-  openBrowser(frontendUrl);
-  console.log(`Infrastructure ready in ${((performance.now() - started) / 1000).toFixed(2)} s. ${frontendUrl}`);
-  for (const service of (await get('/api/state')).services) {
+  let state;
+  try {
+    await action('start');
+    await waitForAction();
+    state = await get('/api/state');
+  } finally {
+    openBrowser(frontendUrl);
+  }
+  console.log(`${state.phase.message} (${((performance.now() - started) / 1000).toFixed(2)} s) ${frontendUrl}`);
+  for (const service of state.services) {
     console.log(`${service.name.padEnd(20)} ${service.state.padEnd(10)} ${service.url}`);
   }
   console.log('Grafana uses the admin account and the password in .env.local. Airflow login is managed by its local metadata volume.');

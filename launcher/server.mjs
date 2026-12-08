@@ -1,7 +1,7 @@
 import { launcherVersion } from './config.mjs';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
@@ -85,8 +85,15 @@ function openChrome(urls) {
 async function execute(action, requestedWorkers) {
   try {
     if (action === 'start' || action === 'restart') {
-      await infrastructure.start(action === 'restart', health => { serviceState = health; }, requestedWorkers);
-      progress('ready', 'All six services are ready', 'ready');
+      const preserved = await infrastructure.start(action === 'restart', health => { serviceState = health; }, requestedWorkers);
+      if (preserved) {
+        const unavailable = serviceState.filter(service => service.state !== 'healthy')
+          .map(service => `${service.name} (${service.detail})`).join(', ');
+        progress('ready', unavailable ? `Airflow run preserved. Services needing attention: ${unavailable}`
+          : 'Airflow run preserved. All six services are ready.', unavailable ? 'degraded' : 'ready');
+      } else {
+        progress('ready', 'All six services are ready', 'ready');
+      }
     } else if (action === 'stop') {
       await infrastructure.stop();
       await refreshHealth();
@@ -232,7 +239,10 @@ async function main() {
   try {
     const builder = join(root, 'node_modules', 'esbuild-wasm', 'package.json');
     const assets = ['index.html', 'app.js', 'app.css', 'sigmoid-logo.png'];
-    const built = assets.every(file => existsSync(join(ui, file)));
+    const sources = ['launcher/main.jsx', 'launcher/index.html', 'launcher/style.css',
+      'launcher/build.mjs', 'launcher/public/sigmoid-logo.png', 'package-lock.json'];
+    const newestSource = Math.max(...sources.map(file => statSync(join(root, file)).mtimeMs));
+    const built = assets.every(file => existsSync(join(ui, file)) && statSync(join(ui, file)).mtimeMs >= newestSource);
     if (!built && !existsSync(builder)) {
       const npmCli = process.env.npm_execpath ?? join(resolve(process.execPath, '..'), 'node_modules', 'npm', 'bin', 'npm-cli.js');
       progress('dependencies', 'Installing locked launcher dependencies');
