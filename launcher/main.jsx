@@ -136,8 +136,62 @@ function LogPanel({ logs }) {
 
 const pages = [['overview', 'Overview'], ['results', 'Final results'], ['logs', 'Live logs'], ['settings', 'Appearance']];
 
+function publicPage() {
+  const section = window.location.hash.slice(1);
+  return pages.some(([id]) => id === section) ? section : 'overview';
+}
+
+function LiveForecast({ sku }) {
+  const [pending, setPending] = useState(false);
+  const [prediction, setPrediction] = useState(null);
+  const [error, setError] = useState('');
+
+  async function submit(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const values = form.get('history').split(',').map(value => value.trim());
+    setPrediction(null);
+    if (values.length !== 14 || values.some(value => !value || !Number.isFinite(Number(value)) || Number(value) < 0)) {
+      setError('Enter 14 nonnegative daily demand values, oldest first.');
+      return;
+    }
+    setError('');
+    setPending(true);
+    try {
+      const payload = {
+        sku_id: sku, price: Number(form.get('price')), promotion: Number(form.get('promotion')),
+        history: values.map(Number),
+      };
+      if (form.get('forecast_date')) payload.forecast_date = form.get('forecast_date');
+      const response = await fetch('/predict', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), signal: AbortSignal.timeout(60000),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Check the forecast inputs and retry.');
+      setPrediction(data);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return <form className="panel settings live-forecast" onSubmit={submit}>
+    <h2>Live XGBoost forecast</h2>
+    <p>Forecast for {sku}. Choose a different SKU in the chart above.</p>
+    <div><label htmlFor="forecast-price">Price</label><input id="forecast-price" name="price" type="number" min="0.01" step="any" required /></div>
+    <div><label htmlFor="forecast-promotion">Promotion</label><select id="forecast-promotion" name="promotion"><option value="0">No</option><option value="1">Yes</option></select></div>
+    <div><label htmlFor="forecast-date">Forecast date (defaults to today)</label><input id="forecast-date" name="forecast_date" type="date" /></div>
+    <div><label htmlFor="forecast-history">Previous 14 daily demands, comma-separated and oldest first</label><input id="forecast-history" name="history" maxLength={512} required /></div>
+    <Button kind="primary" type="submit" disabled={pending}>{pending ? 'Forecasting…' : 'Predict demand'}</Button>
+    {error && <p role="alert">{error}</p>}
+    {prediction && <output aria-live="polite">{prediction.sku_id} · {prediction.forecast_date} · Predicted demand: {prediction.predicted_sales.toFixed(2)}</output>}
+  </form>;
+}
+
 function App() {
-  const [page, setPage] = useState('overview');
+  const [page, setPage] = useState(() => PUBLIC_DEPLOYMENT ? publicPage() : 'overview');
   const [collapsed, setCollapsed] = usePreference('mlops-sidebar-collapsed', false);
   const [theme, setTheme] = usePreference('mlops-theme', 'system');
   const [brightness, setBrightness] = usePreference('mlops-brightness', 100);
@@ -150,6 +204,13 @@ function App() {
   const [connected, setConnected] = useState(true);
   const [busy, setBusy] = useState(false);
   const [resultError, setResultError] = useState('');
+
+  useEffect(() => {
+    if (!PUBLIC_DEPLOYMENT) return;
+    const update = () => setPage(publicPage());
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -224,6 +285,7 @@ function App() {
   }
 
   function navigate(target) {
+    if (PUBLIC_DEPLOYMENT) window.location.hash = target === 'overview' ? '' : target;
     setPage(target);
     window.scrollTo(0, 0);
   }
@@ -296,6 +358,7 @@ function App() {
             {result && <a className="button primary" href="/api/download" download><Icon name="download" />Download Results</a>}</div>
           {result && <>
             <Forecast result={result} onSku={selectSku} />
+            {PUBLIC_DEPLOYMENT && <LiveForecast key={result.selected} sku={result.selected} />}
             <section className="panel metrics"><h2>Forecast performance</h2><table><thead><tr>{['Split', 'Rows', 'MAE', 'RMSE', 'MAPE', 'WAPE'].map(label => <th key={label}>{label}</th>)}</tr></thead>
               <tbody>{result.metrics.map(row => <tr key={row.split}><td>{row.split}</td><td>{Number(row.rows).toLocaleString()}</td><td>{Number(row.mae).toFixed(2)}</td><td>{Number(row.rmse).toFixed(2)}</td><td>{Number(row.mape).toFixed(2)}%</td><td>{Number(row.wape).toFixed(2)}%</td></tr>)}</tbody></table>
             </section>
