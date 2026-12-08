@@ -10,6 +10,7 @@ import mlflow
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
+from mlflow.pyfunc import load_model
 from pydantic import BaseModel, Field
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Gauge, generate_latest
 from starlette.responses import Response
@@ -50,7 +51,17 @@ def get_champion_model(run_id=None):
     cached = _champion_model
     if cached is None or cached[0] != run_id:
         mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", "http://mlflow:5000"))
-        cached = (run_id, mlflow.pyfunc.load_model("models:/sku_demand_forecaster@champion"))
+        name = "sku_demand_forecaster"
+        uri = f"models:/{name}@champion"
+        if run_id:
+            client = mlflow.MlflowClient()
+            versions = client.search_model_versions(f"name = '{name}'")
+            version = next((item.version for item in versions if item.run_id and
+                            client.get_run(item.run_id).data.tags.get("pipeline_run_id") == run_id), None)
+            if version is None:
+                raise HTTPException(503, "The completed pipeline has no registered champion")
+            uri = f"models:/{name}/{version}"
+        cached = (run_id, load_model(uri))
         _champion_model = cached
     return cached[1]
 
@@ -69,6 +80,8 @@ def predict(request: PredictionRequest):
     row = pd.DataFrame([{"sku_id": request.sku_id, "history": history, "date": pd.Timestamp(request.forecast_date), "price": request.price, "promotion": request.promotion}])
     try:
         status = latest_pipeline_status()
+        if status and status["tasks"].get("evaluate_and_save_results", {}).get("state") != "success":
+            status = latest_pipeline_status(completed=True) or status
         training = status["tasks"].get("ray_parallel_training", {}) if status else {}
         if training.get("completed_tasks") in (300, "300"):
             if status["tasks"].get("evaluate_and_save_results", {}).get("state") != "success":

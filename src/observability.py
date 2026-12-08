@@ -1,6 +1,7 @@
 """Persist real pipeline progress for the local API and Prometheus scraper."""
 
 import csv
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -40,15 +41,16 @@ def update_task_status(run_id, task_id, state, **details):
     return status
 
 
-def latest_pipeline_status():
-    """Return the most recently updated run status, if one exists."""
+def latest_pipeline_status(*, completed=False):
+    """Return the latest run, optionally requiring every stage to succeed."""
     if not STATUS_DIRECTORY.is_dir():
         return None
     candidates = list(STATUS_DIRECTORY.glob("*.csv")) + list(STATUS_DIRECTORY.glob("*.json"))
-    if not candidates:
-        return None
-    path = max(candidates, key=lambda item: item.stat().st_mtime)
-    return read_demo_status(path.stem) if path.suffix == ".csv" else json.loads(path.read_text(encoding="utf-8"))
+    for path in sorted(candidates, key=lambda item: item.stat().st_mtime, reverse=True):
+        status = read_demo_status(path.stem) if path.suffix == ".csv" else json.loads(path.read_text(encoding="utf-8"))
+        if not completed or all(status["tasks"].get(stage, {}).get("state") == "success" for stage in STAGES):
+            return status
+    return None
 
 
 STAGES = ("generate_data", "validate_data", "preprocess_data", "ray_parallel_training",
@@ -63,24 +65,26 @@ SERVICE_URLS = {
 }
 
 
+def probe_service(service, url):
+    checked_at = datetime.now(timezone.utc).isoformat()
+    try:
+        with urlopen(url, timeout=2) as response:
+            healthy = response.status == 200
+            if service == "airflow":
+                payload = json.load(response)
+                healthy = healthy and all(
+                    payload.get(key, {}).get("status") == "healthy"
+                    for key in ("metadatabase", "scheduler", "dag_processor", "triggerer")
+                )
+            return {"service": service, "healthy": healthy, "http_status": response.status,
+                    "checked_at": checked_at}
+    except (OSError, ValueError):
+        return {"service": service, "healthy": False, "http_status": "", "checked_at": checked_at}
+
+
 def service_health():
-    rows = []
-    for service, url in SERVICE_URLS.items():
-        checked_at = datetime.now(timezone.utc).isoformat()
-        try:
-            with urlopen(url, timeout=2) as response:
-                healthy = response.status == 200
-                if service == "airflow":
-                    payload = json.load(response)
-                    healthy = healthy and all(
-                        payload.get(key, {}).get("status") == "healthy"
-                        for key in ("metadatabase", "scheduler", "dag_processor")
-                    )
-                rows.append({"service": service, "healthy": healthy, "http_status": response.status,
-                             "checked_at": checked_at})
-        except (OSError, ValueError):
-            rows.append({"service": service, "healthy": False, "http_status": "", "checked_at": checked_at})
-    return rows
+    with ThreadPoolExecutor(max_workers=len(SERVICE_URLS)) as executor:
+        return list(executor.map(probe_service, SERVICE_URLS, SERVICE_URLS.values()))
 
 
 def read_demo_status(run_id):

@@ -19,7 +19,7 @@ CHECKS = {
     "Ray": (8265, "/api/v0/nodes", "ray"),
     "Prometheus": (9090, "/api/v1/targets", "prometheus"),
     "Grafana": (3000, "/api/health", "grafana"),
-    "FastAPI": (8000, "/docs", None),
+    "FastAPI": (8000, "/health", "api"),
 }
 
 
@@ -66,7 +66,9 @@ def read_tests(suite, path):
 def verify_payload(kind, data):
     if kind == "airflow":
         return all(data.get(key, {}).get("status") == "healthy"
-                   for key in ("scheduler", "dag_processor", "metadatabase"))
+                   for key in ("scheduler", "dag_processor", "metadatabase", "triggerer"))
+    if kind == "api":
+        return data.get("status") == "ok"
     if kind == "ray":
         return any(node.get("state") == "ALIVE" and node.get("is_head_node")
                    for node in data["data"]["result"]["result"])

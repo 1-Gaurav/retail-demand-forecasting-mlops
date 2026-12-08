@@ -1,4 +1,4 @@
-import './config.mjs';
+import { launcherVersion } from './config.mjs';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -165,7 +165,7 @@ const server = createServer(async (request, response) => {
       return respond(response, 202, { accepted: true });
     }
     if (request.method !== 'GET') return respond(response, 405, { error: 'Method unavailable' });
-    if (url.pathname === '/api/identity') return respond(response, 200, { projectId, pid: process.pid, version: 11 });
+    if (url.pathname === '/api/identity') return respond(response, 200, { projectId, pid: process.pid, version: launcherVersion });
     if (url.pathname === '/api/state') return respond(response, 200, { phase, steps, operation, pipelineOperation, pipelineState, pipelineRunId, frontend: frontendHealth(), services: serviceState, logs });
     if (url.pathname === '/api/results') return respond(response, 200, { result: await results.describe(url.searchParams.get('sku')) });
     if (url.pathname === '/api/dataset') {

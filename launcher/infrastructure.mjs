@@ -361,6 +361,11 @@ export function createInfrastructure(root, log, progress) {
         await run(compose('up', '-d', '--no-build', ...scale, 'ray', 'ray-worker'), { live: true, timeout: 600000 });
       }
     }
+    if (!restart && states.airflow?.State === 'running' && states.airflow.Health === 'unhealthy') {
+      await forbidActivePipeline(states);
+      progress('services', 'Restarting unhealthy Airflow and preserving its metadata volume');
+      await run(compose('restart', '--timeout', '30', 'airflow'), { live: true, timeout: 240000 });
+    }
     progress('services', `Starting project services and ${rayPlan.workers} Ray worker nodes`);
     await run(compose('up', '-d', '--no-build', '--no-recreate', ...scale),
       { live: true, timeout: 600000 });

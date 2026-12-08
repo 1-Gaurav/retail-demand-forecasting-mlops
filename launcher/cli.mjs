@@ -1,4 +1,4 @@
-import './config.mjs';
+import { launcherVersion } from './config.mjs';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
@@ -28,7 +28,7 @@ async function identity() {
 
 async function connect() {
   const current = await identity();
-  if (current?.version === 11) {
+  if (current?.version === launcherVersion) {
     while ((await get('/api/state')).operation === 'startup') await delay(250);
     return;
   }
@@ -58,7 +58,7 @@ async function connect() {
     closeSync(log);
   }
   for (let attempt = 0; attempt < 80; attempt++) {
-    if ((await identity())?.version === 11 && (await get('/api/state')).operation !== 'startup') return;
+    if ((await identity())?.version === launcherVersion && (await get('/api/state')).operation !== 'startup') return;
     await delay(250);
   }
   throw new Error('Control center did not bind its port. See .launcher/control-center.log.');
@@ -137,6 +137,10 @@ async function main() {
   await waitForAction();
   openBrowser(frontendUrl);
   console.log(`Infrastructure ready in ${((performance.now() - started) / 1000).toFixed(2)} s. ${frontendUrl}`);
+  for (const service of (await get('/api/state')).services) {
+    console.log(`${service.name.padEnd(20)} ${service.state.padEnd(10)} ${service.url}`);
+  }
+  console.log('Grafana uses the admin account and the password in .env.local. Airflow login is managed by its local metadata volume.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

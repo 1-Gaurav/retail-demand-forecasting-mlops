@@ -183,6 +183,7 @@ services:
     ports: ["127.0.0.1:${MLOPS_API_PORT:-8000}:8000"]
     volumes:
       - ./src/api.py:/opt/airflow/project/src/api.py:ro
+      - ./src/observability.py:/opt/airflow/project/src/observability.py:ro
       - ./data:/opt/airflow/project/data:ro
       - ./models:/opt/airflow/project/models:ro
       - ./results:/opt/airflow/project/results:ro

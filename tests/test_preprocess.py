@@ -98,12 +98,17 @@ def test_original_dataset_is_not_modified(tmp_path):
     assert input_path.read_bytes() == original_contents
 
 
-def test_preprocessing_does_not_change_project_source_csv():
-    original_contents = DATA_PATH.read_bytes()
+def test_preprocessing_does_not_change_project_source_csv(tmp_path):
+    source = DATA_PATH
+    if not source.is_file():
+        source = tmp_path / DATA_PATH.relative_to(DATA_PATH.parents[1])
+        source.parent.mkdir()
+        generate_sales_data().to_csv(source, index=False)
+    original_contents = source.read_bytes()
 
-    preprocess_sales_data(DATA_PATH)
+    preprocess_sales_data(source)
 
-    assert DATA_PATH.read_bytes() == original_contents
+    assert source.read_bytes() == original_contents
 
 
 def test_each_sku_has_train_validation_and_test_rows(processed_data):
