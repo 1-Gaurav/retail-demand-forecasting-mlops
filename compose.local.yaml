@@ -7,6 +7,7 @@ x-local-thread-limits: &local-thread-limits
 
 services:
   mlflow:
+    restart: unless-stopped
     image: azure-mlops-mlflow-local:3.17.2
     build:
       context: .
@@ -41,6 +42,7 @@ services:
       start_period: 20s
 
   ray:
+    restart: unless-stopped
     image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
     build:
       context: .
@@ -89,6 +91,7 @@ services:
       start_period: 30s
 
   ray-worker:
+    restart: unless-stopped
     image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
     entrypoint: [/opt/airflow/mlops-venv/bin/python, /opt/airflow/project/scripts/start_local_ray.py]
     command:
@@ -125,6 +128,7 @@ services:
       - ./results:/opt/airflow/project/results
 
   airflow:
+    restart: unless-stopped
     image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
     build:
       context: .
@@ -169,6 +173,7 @@ services:
       start_period: 90s
 
   api:
+    restart: unless-stopped
     image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
     entrypoint: [/opt/airflow/mlops-venv/bin/uvicorn]
     command: ["src.api:app", --host, 0.0.0.0, --port, "8000"]
@@ -194,6 +199,7 @@ services:
       retries: 20
 
   prometheus:
+    restart: unless-stopped
     image: prom/prometheus:v3.15.1
     command: [--config.file=/etc/prometheus/prometheus.local.yaml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=7d]
     ports: ["127.0.0.1:${MLOPS_PROMETHEUS_PORT:-9090}:9090"]
@@ -203,6 +209,7 @@ services:
     depends_on: [api]
 
   grafana:
+    restart: unless-stopped
     image: grafana/grafana:13.3.0
     environment:
       GF_SECURITY_ADMIN_USER: admin

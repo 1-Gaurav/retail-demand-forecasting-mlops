@@ -31,7 +31,6 @@ function frontendHealth() {
     detail: uiReady ? 'Assets available' : 'Preparing frontend assets' };
 }
 let uiReady = false;
-let engineSeen = process.env.MLOPS_LAUNCHER_EXTERNAL_START === '1';
 let sequence = 0;
 let serviceState = services.map(service => ({ ...service, state: 'unknown', detail: 'Checking', url: `http://localhost:${service.port}${service.page}` }));
 let refreshing;
@@ -49,7 +48,6 @@ function log(message) {
 }
 
 function progress(id, message, state = 'working') {
-  if (id === 'compose') engineSeen = true;
   phase = { id, message, state };
   steps.push(phase);
   if (steps.length > 16) steps.shift();
@@ -60,7 +58,6 @@ function progress(id, message, state = 'working') {
 const infrastructure = createInfrastructure(root, log, progress);
 
 function refreshHealth() {
-  if (!engineSeen) return Promise.resolve();
   refreshing ??= infrastructure.health()
     .then(value => { serviceState = value; })
     .finally(() => { refreshing = undefined; });
@@ -236,9 +233,10 @@ async function main() {
   };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
+  const assets = ['index.html', 'app.js', 'app.css', 'sigmoid-logo.png'];
+  const hasAssets = () => assets.every(file => existsSync(join(ui, file)));
   try {
     const builder = join(root, 'node_modules', 'esbuild-wasm', 'package.json');
-    const assets = ['index.html', 'app.js', 'app.css', 'sigmoid-logo.png'];
     const sources = ['launcher/main.jsx', 'launcher/index.html', 'launcher/style.css',
       'launcher/build.mjs', 'launcher/public/sigmoid-logo.png', 'package-lock.json'];
     const newestSource = Math.max(...sources.map(file => statSync(join(root, file)).mtimeMs));
@@ -253,11 +251,15 @@ async function main() {
     uiReady = true;
     console.log(`Sigmoid MLOps Control Center · ${origin}`);
   } catch (error) {
-    progress('error', error.message, 'error');
-    infrastructure.close();
-    server.close();
-    process.exitCode = 1;
-    return;
+    if (!hasAssets()) {
+      progress('error', error.message, 'error');
+      infrastructure.close();
+      server.close();
+      process.exitCode = 1;
+      return;
+    }
+    uiReady = true;
+    log(`Frontend rebuild failed. Serving the installed assets: ${error.message}`);
   }
   if (process.env.MLOPS_LAUNCHER_NO_BROWSER !== '1') {
     try { openChrome([localhost + '/']); } catch (error) { log(error.message); console.warn(error.message); }

@@ -48,16 +48,23 @@ async function connect() {
   }
   mkdirSync(new URL('../.launcher/', import.meta.url), { recursive: true });
   const log = openSync(new URL('../.launcher/control-center.log', import.meta.url), 'a');
+  let spawnError;
   try {
     const child = spawn(process.execPath, [fileURLToPath(new URL('server.mjs', import.meta.url))], {
       cwd: root, env: { ...process.env, MLOPS_LAUNCHER_NO_BROWSER: '1', MLOPS_LAUNCHER_EXTERNAL_START: '1' },
       detached: true, windowsHide: true, stdio: ['ignore', log, log],
     });
+    child.once('error', error => { spawnError = error; });
+    child.once('exit', code => {
+      if (code !== 0) spawnError = new Error('Control center startup failed. See .launcher/control-center.log.');
+    });
     child.unref();
   } finally {
     closeSync(log);
   }
-  for (let attempt = 0; attempt < 80; attempt++) {
+  const deadline = performance.now() + 490000;
+  while (performance.now() < deadline) {
+    if (spawnError) throw spawnError;
     if ((await identity())?.version === launcherVersion && (await get('/api/state')).operation !== 'startup') return;
     await delay(250);
   }
@@ -139,14 +146,10 @@ async function main() {
     console.log('Infrastructure containers stopped. Existing containers and volumes are retained.');
     return;
   }
-  let state;
-  try {
-    await action('start');
-    await waitForAction();
-    state = await get('/api/state');
-  } finally {
-    openBrowser(frontendUrl);
-  }
+  openBrowser(frontendUrl);
+  await action('start');
+  await waitForAction();
+  const state = await get('/api/state');
   console.log(`${state.phase.message} (${((performance.now() - started) / 1000).toFixed(2)} s) ${frontendUrl}`);
   for (const service of state.services) {
     console.log(`${service.name.padEnd(20)} ${service.state.padEnd(10)} ${service.url}`);

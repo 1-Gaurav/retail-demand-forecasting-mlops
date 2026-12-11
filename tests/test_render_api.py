@@ -39,7 +39,9 @@ def api_server(request):
                                   headers={"Content-Type": "application/json"})
                 try:
                     with urlopen(message, timeout=5) as response:
-                        return response.status, json.load(response)
+                        if response.headers.get_content_type() == "application/json":
+                            return response.status, json.load(response)
+                        return response.status, response.read().decode()
                 except HTTPError as error:
                     with error:
                         return error.code, json.load(error)
@@ -57,6 +59,32 @@ def test_rejects_unknown_skus_invalid_history_and_oversized_requests(api_server)
     assert api_server("/predict", {**PAYLOAD, "history": [-1] * 14})[0] == 422
     assert api_server("/predict", b" " * 4097)[0] == 413
     assert api_server("/metrics")[0] == 404
+
+
+@pytest.mark.parametrize("api_server", ["on"], indirect=True)
+def test_frontend_survives_missing_artifacts_and_recovers_history(api_server, tmp_path, monkeypatch):
+    monkeypatch.setenv("FORECAST_PUBLIC_UI", "1")
+    monkeypatch.setattr(render_api, "PUBLIC_UI", tmp_path)
+    monkeypatch.setattr(render_api, "BUNDLE", tmp_path / "missing-models.zip")
+    monkeypatch.setattr(render_api, "HISTORY", tmp_path / "missing-history.gz")
+    for name in render_api.PUBLIC_FILES | {"index.html"}:
+        (tmp_path / name).write_text("frontend", encoding="utf-8")
+    render_api.historical_snapshot.cache_clear()
+
+    try:
+        assert api_server("/") == (200, "frontend")
+        assert api_server("/ready")[0] == 200
+        assert api_server("/health")[1]["status"] == "degraded"
+        assert api_server("/predict", PAYLOAD)[0] == 503
+        assert api_server("/api/results")[0] == 503
+
+        snapshot = {"skus": ["SKU_001"], "samplesBySku": {"SKU_001": []},
+                    "airflowRun": "test", "summary": {}, "metrics": {}}
+        monkeypatch.setattr(render_api, "read_history", lambda _: snapshot)
+        assert api_server("/api/results")[1]["result"]["selected"] == "SKU_001"
+        assert api_server("/app.js")[0] == 200
+    finally:
+        render_api.historical_snapshot.cache_clear()
 
 
 @pytest.mark.skipif(not os.getenv("FORECAST_TEST_RUN"), reason="Trained bundle is required")

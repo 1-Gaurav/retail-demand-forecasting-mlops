@@ -376,7 +376,8 @@ export function createInfrastructure(root, log, progress) {
         { live: true, timeout: 240000 });
     }
     progress('services', `Starting project services and ${rayPlan.workers} Ray worker nodes`);
-    await run(compose('up', '-d', '--no-build', '--no-recreate', ...scale),
+    const recreate = restart ? [] : ['--no-recreate'];
+    await run(compose('up', '-d', '--no-build', ...recreate, ...scale),
       { live: true, timeout: 600000 });
     followLogs();
     progress('health', 'Verifying container and application readiness');

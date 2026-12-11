@@ -32,4 +32,4 @@ COPY src/render_api.py src/
 COPY --from=frontend /app/.launcher/public-ui/ .launcher/public-ui/
 USER 10001:10001
 EXPOSE 10000
-CMD ["sh", "-c", "exec uvicorn src.render_api:app --host 0.0.0.0 --port ${PORT:-10000} --limit-concurrency 12"]
+CMD ["sh", "-c", "exec uvicorn src.render_api:app --host 0.0.0.0 --port ${PORT:-10000}"]

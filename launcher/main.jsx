@@ -36,8 +36,12 @@ function usePreference(key, fallback) {
 }
 
 async function api(endpoint, action = false) {
-  const response = await fetch('/api/' + endpoint, action ? { method: 'POST', headers: { 'X-MLOps-Launcher': '1' } } : {});
-  const body = await response.json();
+  const response = await fetch('/api/' + endpoint, {
+    ...(action ? { method: 'POST', headers: { 'X-MLOps-Launcher': '1' } } : {}),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(endpoint === 'action/refresh' ? 45000 : 10000),
+  });
+  const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error ?? 'The request failed.');
   return body;
 }
@@ -46,7 +50,7 @@ async function readState() {
   if (!PUBLIC_DEPLOYMENT) return api('state');
   const response = await fetch('/health', { cache: 'no-store', signal: AbortSignal.timeout(60000) });
   const health = await response.json();
-  if (!response.ok || health.status !== 'ok') throw new Error('Prediction API unavailable');
+  if (!response.ok || health.status !== 'ok' || health.models === 0) throw new Error('Prediction API unavailable');
   return {
     phase: { state: 'ready', message: 'Cloud prediction API ready. Local infrastructure controls are unavailable here.' },
     logs: [],
@@ -155,17 +159,19 @@ function App() {
     let active = true;
     let timer;
     async function tick() {
+      let retry = !PUBLIC_DEPLOYMENT;
       try {
         const next = await readState();
         if (active) { setState(next); setConnected(true); }
       } catch {
+        retry = true;
         if (active) {
           setConnected(false);
           if (PUBLIC_DEPLOYMENT) setState(current => ({ ...current, services: [],
-            phase: { state: 'error', message: 'Prediction API unavailable. Refresh health to retry.' } }));
+              phase: { state: 'error', message: 'Prediction API unavailable. Reconnecting automatically.' } }));
         }
       } finally {
-        if (active && !PUBLIC_DEPLOYMENT) timer = setTimeout(tick, 1200);
+        if (active && retry) timer = setTimeout(tick, PUBLIC_DEPLOYMENT ? 8000 : 1200);
       }
     }
     tick();
@@ -178,7 +184,7 @@ function App() {
       .then(data => { if (active) { setResult(data.result); setResultError(''); } })
       .catch(error => { if (active) setResultError(error.message); });
     return () => { active = false; };
-  }, [sku, state.phase.id, connected]);
+  }, [sku, state.phase.id, state.pipelineOperation, connected]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;

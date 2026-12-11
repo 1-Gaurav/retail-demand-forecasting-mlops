@@ -1,40 +1,35 @@
 """Standalone inference for the existing three-family run's XGBoost models."""
 import os
-from contextlib import asynccontextmanager
+import logging
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
-import numpy as np
+from anyio import CapacityLimiter, WouldBlock, to_thread
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from xgboost import Booster
-
-from scripts.render_models import BUNDLE, HISTORY, MEMBERS, check_bundle, read_history
+from scripts.render_models import BUNDLE, HISTORY, MEMBERS, read_history
 
 PUBLIC_UI = Path(".launcher/public-ui")
 PUBLIC_FILES = {"app.css", "app.js", "sigmoid-logo.png"}
+logger = logging.getLogger(__name__)
+prediction_slots = CapacityLimiter(2)
 
 
-@asynccontextmanager
-async def lifespan(app):
-    check_bundle(BUNDLE)
-    load_model("SKU_001")
-    app.state.history = None
-    if os.getenv("FORECAST_PUBLIC_UI") == "1":
-        for name in PUBLIC_FILES | {"index.html"}:
-            if not (PUBLIC_UI / name).is_file():
-                raise RuntimeError(f"Frontend asset missing: {name}")
-        app.state.history = read_history(HISTORY)
-    yield
-    load_model.cache_clear()
+@lru_cache(maxsize=1)
+def historical_snapshot():
+    try:
+        return read_history(HISTORY)
+    except (OSError, EOFError, ValueError, KeyError) as error:
+        logger.warning("Historical snapshot unavailable: %s", error)
+        raise HTTPException(503, "Historical results unavailable") from error
 
 
-app = FastAPI(title="SKU Demand Forecast API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="SKU Demand Forecast API", version="1.0.0")
 origin = os.environ.get("FORECAST_FRONTEND_ORIGIN")
 if origin:
     app.add_middleware(CORSMiddleware, allow_origins=[origin],
@@ -70,8 +65,10 @@ class PredictionRequest(BaseModel):
     lag_14: Demand = 0
 
 
-@lru_cache(maxsize=24)
+@lru_cache(maxsize=8)
 def load_model(sku_id):
+    from xgboost import Booster
+
     with ZipFile(BUNDLE) as archive:
         model = Booster(params={"nthread": 1}, model_file=bytearray(archive.read(f"{sku_id}.ubj")))
     model.set_param({"nthread": 1})
@@ -79,21 +76,54 @@ def load_model(sku_id):
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok", "models": len(MEMBERS), "commit": os.getenv("RENDER_GIT_COMMIT")}
+async def health():
+    available = BUNDLE.is_file()
+    return {"status": "ok" if available else "degraded",
+            "models": len(MEMBERS) if available else 0, "commit": os.getenv("RENDER_GIT_COMMIT")}
+
+
+@app.get("/ready", include_in_schema=False)
+async def ready():
+    if os.getenv("FORECAST_PUBLIC_UI") == "1" and any(
+        not (PUBLIC_UI / name).is_file() for name in PUBLIC_FILES | {"index.html"}
+    ):
+        raise HTTPException(503, "Frontend assets unavailable")
+    return {"status": "ok"}
 
 
 @app.post("/predict")
-def predict(request: PredictionRequest):
+async def predict(request: PredictionRequest):
     """Forecast one SKU using 14 consecutive prior observations, oldest first."""
     if f"{request.sku_id}.ubj" not in MEMBERS:
         raise HTTPException(404, "Unknown SKU")
+    try:
+        prediction_slots.acquire_nowait()
+    except WouldBlock as error:
+        raise HTTPException(503, "Prediction capacity reached", headers={"Retry-After": "2"}) from error
+    try:
+        return await to_thread.run_sync(forecast, request)
+    finally:
+        prediction_slots.release()
+
+
+def forecast(request):
+    try:
+        import numpy as np
+        from xgboost.core import XGBoostError
+    except (ImportError, OSError) as error:
+        logger.error("Inference dependencies unavailable: %s", error)
+        raise HTTPException(503, "Forecast unavailable") from error
+
     day = request.forecast_date
     history = request.history or [request.lag_14] * 7 + [request.lag_7] * 6 + [request.lag_1]
     features = np.asarray([[day.weekday(), day.month, request.price, request.promotion,
                             history[-1], history[-7], history[-14],
                             np.mean(history[-7:]), np.mean(history)]], dtype=np.float32)
-    estimate = float(load_model(request.sku_id).inplace_predict(features)[0])
+    try:
+        estimate = float(load_model(request.sku_id).inplace_predict(features)[0])
+    except (OSError, BadZipFile, KeyError, XGBoostError) as error:
+        logger.warning("Forecast model unavailable for %s: %s", request.sku_id, error)
+        raise HTTPException(503, "Forecast unavailable") from error
     if not np.isfinite(estimate):
         raise HTTPException(503, "Forecast unavailable")
     return {"sku_id": request.sku_id, "forecast_date": day.isoformat(),
@@ -101,10 +131,10 @@ def predict(request: PredictionRequest):
 
 
 @app.get("/api/results", include_in_schema=False)
-def historical_results(request: Request, sku: str = ""):
-    history = getattr(request.app.state, "history", None)
-    if history is None:
+def historical_results(sku: str = ""):
+    if os.getenv("FORECAST_PUBLIC_UI") != "1":
         raise HTTPException(404, "Historical results unavailable")
+    history = historical_snapshot()
     selected = sku if sku in history["samplesBySku"] else history["skus"][0]
     return {"result": {
         "airflowRun": history["airflowRun"], "summary": history["summary"], "metrics": history["metrics"],
@@ -114,16 +144,19 @@ def historical_results(request: Request, sku: str = ""):
 
 
 @app.get("/api/download", include_in_schema=False)
-def historical_download(request: Request):
-    if getattr(request.app.state, "history", None) is None:
+def historical_download():
+    if os.getenv("FORECAST_PUBLIC_UI") != "1":
         raise HTTPException(404, "Historical results unavailable")
+    if not HISTORY.is_file():
+        raise HTTPException(503, "Historical results unavailable")
     return FileResponse(HISTORY, filename=HISTORY.name, media_type="application/gzip")
 
 
 @app.get("/", include_in_schema=False)
 @app.get("/{asset}", include_in_schema=False)
-def frontend(request: Request, asset: str = "index.html"):
-    if getattr(request.app.state, "history", None) is None or asset not in PUBLIC_FILES | {"index.html"}:
+def frontend(asset: str = "index.html"):
+    if (os.getenv("FORECAST_PUBLIC_UI") != "1" or asset not in PUBLIC_FILES | {"index.html"}
+            or not (PUBLIC_UI / asset).is_file()):
         raise HTTPException(404)
     return FileResponse(PUBLIC_UI / asset, headers={
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
