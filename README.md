@@ -205,7 +205,7 @@ Service port overrides use the corresponding `MLOPS_*_PORT` setting in `.env.loc
 
 ### Local Ray workers
 
-Set `MLOPS_RAY_WORKERS=3` in the nested project's ignored `.env.local` to request three worker nodes. This is the default. The launcher reads the Docker engine's CPU and RAM limits and caps the count to leave resources for the Ray head and the other services. The plan reserves two CPUs and 2,200 MiB before assigning one CPU and 800 MiB per worker. A request of zero uses the head for local training.
+Set `MLOPS_RAY_WORKERS=3` in the nested project's ignored `.env.local` to request three worker nodes. This is the default. The launcher reads the Docker engine's CPU and RAM limits and caps the count to leave resources for the Ray head, the other services, and the Docker VM. The plan reserves two CPUs and 2,800 MiB before assigning one CPU and 800 MiB per worker. Three workers require at least five Docker CPUs and 5,200 MiB of Docker RAM. A request of zero uses the head for local training.
 
 When workers are present, the Ray head hosts the dashboard and job driver. Workers each run one fit at a time. The launcher's Ray health check verifies registration, and Prometheus discovers worker endpoints through Compose DNS. Startup applies topology changes only when there is no active Airflow run.
 

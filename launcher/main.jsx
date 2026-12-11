@@ -154,11 +154,16 @@ function App() {
   const [connected, setConnected] = useState(true);
   const [busy, setBusy] = useState(false);
   const [resultError, setResultError] = useState('');
+  const refreshPublicHealth = useRef(null);
 
   useEffect(() => {
     let active = true;
+    let probing = false;
     let timer;
     async function tick() {
+      if (!active || probing) return;
+      clearTimeout(timer);
+      probing = true;
       let retry = !PUBLIC_DEPLOYMENT;
       try {
         const next = await readState();
@@ -171,11 +176,28 @@ function App() {
               phase: { state: 'error', message: 'Prediction API unavailable. Reconnecting automatically.' } }));
         }
       } finally {
+        probing = false;
         if (active && retry) timer = setTimeout(tick, PUBLIC_DEPLOYMENT ? 8000 : 1200);
       }
     }
+    function onVisible() {
+      if (document.visibilityState === 'visible') void tick();
+    }
+    if (PUBLIC_DEPLOYMENT) {
+      refreshPublicHealth.current = tick;
+      window.addEventListener('online', tick);
+      document.addEventListener('visibilitychange', onVisible);
+    }
     tick();
-    return () => { active = false; clearTimeout(timer); };
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      if (PUBLIC_DEPLOYMENT) {
+        refreshPublicHealth.current = null;
+        window.removeEventListener('online', tick);
+        document.removeEventListener('visibilitychange', onVisible);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -202,21 +224,13 @@ function App() {
     try {
       if (PUBLIC_DEPLOYMENT) {
         if (name === 'dashboards') window.open('/docs', '_blank', 'noopener,noreferrer');
-        if (name === 'refresh') {
-          setState(await readState());
-          setConnected(true);
-        }
+        if (name === 'refresh') await refreshPublicHealth.current?.();
         return;
       }
       const data = await api('action/' + name, true);
       if (name === 'refresh') setState(current => ({ ...current, services: data.services }));
       else if (name !== 'dashboards') setState(await api('state'));
     } catch (error) {
-      if (PUBLIC_DEPLOYMENT && name === 'refresh') {
-        setConnected(false);
-        setState(current => ({ ...current, services: [],
-          phase: { state: 'error', message: 'Prediction API unavailable. Refresh health to retry.' } }));
-      }
       setNotice(error.message);
     }
     finally { setBusy(false); }

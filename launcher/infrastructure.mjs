@@ -20,6 +20,7 @@ export const services = [
 
 const windows = process.platform === 'win32';
 const workerMemoryMiB = 800;
+const baseMemoryMiB = 2800;
 
 export function planRayWorkers(cpus, memoryBytes, requested = '3') {
   if (!/^\d+$/.test(requested) || !Number.isSafeInteger(Number(requested))) {
@@ -28,9 +29,9 @@ export function planRayWorkers(cpus, memoryBytes, requested = '3') {
   if (!Number.isInteger(cpus) || cpus < 1 || !Number.isSafeInteger(memoryBytes) || memoryBytes < 1) {
     throw new Error('Docker did not report usable CPU and RAM limits.');
   }
-  // Reserve a CPU each for the head and other services, plus their measured RAM and headroom.
+  // Leave RAM for the Ray head, the other services, and the Docker VM during training.
   const memoryMiB = Math.floor(memoryBytes / 1048576);
-  const capacity = Math.max(0, Math.min(cpus - 2, Math.floor((memoryMiB - 2200) / workerMemoryMiB)));
+  const capacity = Math.max(0, Math.min(cpus - 2, Math.floor((memoryMiB - baseMemoryMiB) / workerMemoryMiB)));
   return { cpus, memoryMiB, requested: Number(requested), workers: Math.min(Number(requested), capacity) };
 }
 
