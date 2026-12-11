@@ -1,6 +1,6 @@
 """Standalone inference for the existing three-family run's XGBoost models."""
-import os
 import logging
+import os
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+
 from scripts.render_models import BUNDLE, HISTORY, MEMBERS, read_history
 
 PUBLIC_UI = Path(".launcher/public-ui")
