@@ -1,6 +1,7 @@
 """Check the CSV progress and run isolation used by the local demo."""
 
 from src import observability
+from scripts import run_local_demo
 
 
 def test_stage_status_csv_preserves_stages_and_isolates_runs(monkeypatch, tmp_path):
@@ -26,4 +27,24 @@ def test_completed_pipeline_lookup_skips_newer_incomplete_runs(monkeypatch, tmp_
     observability.update_task_status("new", "generate_data", "running")
     assert observability.latest_pipeline_status()["run_id"] == "new"
     assert observability.latest_pipeline_status(completed=True)["run_id"] == "completed"
+
+
+def test_pipeline_monitor_recovers_after_airflow_timeout(monkeypatch):
+    tasks = [{"task_id": task, "state": "success"} for task in sorted(run_local_demo.TASKS)]
+    replies = iter([{"state": "running"}, TimeoutError("Airflow overloaded"),
+                    {"state": "success"}, {"task_instances": tasks}])
+    requests = []
+
+    def request(service, path, **kwargs):
+        requests.append((service, path, kwargs))
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(run_local_demo, "request", request)
+    monkeypatch.setattr(run_local_demo.time, "sleep", lambda seconds: None)
+
+    assert run_local_demo.follow_pipeline("auth", "existing-run") == (tasks, False)
+    assert all("existing-run" in path and "method" not in kwargs for _, path, kwargs in requests)
 

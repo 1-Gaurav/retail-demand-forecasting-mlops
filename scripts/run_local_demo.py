@@ -14,7 +14,7 @@ import sys
 import time
 from datetime import datetime
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, build_opener, ProxyHandler
 
 DAG = "/api/v2/dags/sku_forecasting_pipeline"
@@ -266,31 +266,55 @@ def run_pipeline(auth, retry_interrupted=True, *, fresh=False):
         print(f"Started Airflow run {run_id} for 300 real Ray model fits.", flush=True)
     if not fresh:
         PENDING_RUN.write_text(run_id + "\n", encoding="utf-8")
-    path = f"{runs_path}/{run_id}"
+    tasks, failed = follow_pipeline(auth, run_id)
+    if not failed:
+        return run_id, tasks
+    if not fresh:
+        PENDING_RUN.unlink(missing_ok=True)
+    if resumed and retry_interrupted:
+        print(f"Interrupted Airflow run {run_id} reached failed state; starting a fresh run.",
+              flush=True)
+        return run_pipeline(auth, retry_interrupted=False)
+    states = {row["task_id"]: row["state"] for row in tasks}
+    raise RuntimeError(f"Airflow run {run_id} failed: {states}")
+
+
+def follow_pipeline(auth, run_id, *, seconds=3 * 3600):
+    path = f"{DAG}/dagRuns/{quote(run_id, safe='')}"
     previous = None
-    deadline = time.monotonic() + 3 * 3600
+    unavailable = False
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        run = retry("Airflow run status", lambda: request("airflow", path, auth=auth), 90)
-        task_response = retry("Airflow task states", lambda: request(
-            "airflow", path + "/taskInstances", auth=auth), 90)
+        try:
+            run = request("airflow", path, auth=auth, timeout=20)
+            task_response = request("airflow", path + "/taskInstances", auth=auth, timeout=20)
+        except HTTPError as error:
+            if error.code == 401:
+                _, auth = retry("Airflow authentication", airflow_credentials)
+            elif error.code not in (408, 429) and error.code < 500:
+                raise
+            task_response = None
+        except OSError:
+            task_response = None
+        if task_response is None:
+            if not unavailable:
+                print(f"Airflow status temporarily unavailable for {run_id}; reconnecting.", flush=True)
+                unavailable = True
+            time.sleep(8)
+            continue
+        unavailable = False
         tasks = task_response["task_instances"]
         states = {row["task_id"]: row["state"] for row in tasks}
         if states != previous:
             print("Airflow  " + " | ".join(f"{task}={state or 'pending'}"
                                           for task, state in states.items()), flush=True)
             previous = states
-        if run["state"] == "success":
-            require(set(states) == TASKS and all(state == "success" for state in states.values()),
-                    f"Airflow run success could not be confirmed for all six tasks: {states}")
-            return run_id, tasks
+        if run["state"] == "success" and set(states) == TASKS and all(
+            state == "success" for state in states.values()
+        ):
+            return tasks, False
         if run["state"] == "failed":
-            if not fresh:
-                PENDING_RUN.unlink(missing_ok=True)
-            if resumed and retry_interrupted:
-                print(f"Interrupted Airflow run {run_id} reached failed state; starting a fresh run.",
-                      flush=True)
-                return run_pipeline(auth, retry_interrupted=False)
-            raise RuntimeError(f"Airflow run failed at {path}: {states}")
+            return tasks, True
         time.sleep(8)
     raise RuntimeError(f"Timed out while following {run_id}; Airflow can continue running it.")
 
@@ -506,7 +530,13 @@ def main():
         publish_verified_results(json.loads(sys.argv[2]))
     elif action == "retrain":
         _, airflow_auth = airflow_credentials()
-        run_id, tasks = run_pipeline(airflow_auth, retry_interrupted=False, fresh=True)
+        if len(sys.argv) > 2:
+            run_id = sys.argv[2]
+            print(f"Following active or completed Airflow run {run_id}", flush=True)
+            tasks, failed = follow_pipeline(airflow_auth, run_id)
+            require(not failed, f"Airflow run {run_id} failed")
+        else:
+            run_id, tasks = run_pipeline(airflow_auth, retry_interrupted=False, fresh=True)
         _, grafana_auth = grafana_credentials(reset_grafana=False)
         verify_run(run_id, tasks, grafana_auth)
     elif action == "run":
