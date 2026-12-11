@@ -5,6 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22.12" },
   "scripts": {
+    "start": "node launcher/cli.mjs",
     "launcher": "node launcher/cli.mjs",
     "launcher:build": "node launcher/build.mjs",
     "launcher:test": "node --test launcher/*.test.mjs"

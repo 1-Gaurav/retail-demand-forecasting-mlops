@@ -1,4 +1,4 @@
-"""Standalone inference for the existing three-family run's XGBoost models."""
+"""Standalone inference for the verified per-SKU XGBoost models."""
 import logging
 import os
 from datetime import date
@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from scripts.render_models import BUNDLE, HISTORY, MEMBERS, read_history
+from scripts.render_models import BUNDLE, HISTORY, MEMBERS, SKU_FEATURES, read_history
 
 PUBLIC_UI = Path(".launcher/public-ui")
 PUBLIC_FILES = {"app.css", "app.js", "sigmoid-logo.png"}
@@ -117,11 +117,17 @@ def forecast(request):
 
     day = request.forecast_date
     history = request.history or [request.lag_14] * 7 + [request.lag_7] * 6 + [request.lag_1]
-    features = np.asarray([[day.weekday(), day.month, request.price, request.promotion,
-                            history[-1], history[-7], history[-14],
-                            np.mean(history[-7:]), np.mean(history)]], dtype=np.float32)
+    lag1, lag7, lag14 = history[-1], history[-7], history[-14]
+    mean7, mean14 = np.mean(history[-7:]), np.mean(history)
     try:
-        estimate = float(load_model(request.sku_id).inplace_predict(features)[0])
+        model = load_model(request.sku_id)
+        if model.feature_names == SKU_FEATURES:
+            values = [request.price, request.promotion, day.weekday(), day.month, day.day,
+                      lag1, lag7, lag14, mean7, mean14]
+        else:
+            values = [day.weekday(), day.month, request.price, request.promotion,
+                      lag1, lag7, lag14, mean7, mean14]
+        estimate = float(model.inplace_predict(np.asarray([values], dtype=np.float32))[0])
     except (OSError, BadZipFile, KeyError, XGBoostError) as error:
         logger.warning("Forecast model unavailable for %s: %s", request.sku_id, error)
         raise HTTPException(503, "Forecast unavailable") from error

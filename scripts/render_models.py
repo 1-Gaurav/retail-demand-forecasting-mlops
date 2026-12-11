@@ -15,6 +15,8 @@ BUNDLE = Path(os.environ.get("FORECAST_BUNDLE_PATH", "results/render-models.zip"
 HISTORY = Path("results/render-history.json.gz")
 MEMBERS = frozenset(f"SKU_{sku:03}.ubj" for sku in range(1, 101))
 FEATURES = ["dow", "month", "price", "promotion", "lag1", "lag7", "lag14", "mean7", "mean14"]
+SKU_FEATURES = ["price", "promotion", "day_of_week", "month", "day_of_month", "lag_1",
+                "lag_7", "lag_14", "rolling_mean_7", "rolling_mean_14"]
 MAX_ARCHIVE = 32 * 1024 * 1024
 
 
@@ -32,19 +34,25 @@ def export(run, target):
 
     with (run / "ray_training_results.csv").open(newline="", encoding="utf-8") as source:
         training = list(csv.DictReader(source))
-    expected = {(family, name[:-4]) for name in MEMBERS for family in ("xgboost", "prophet", "lstm")}
-    completed = {(row["model"], row["sku_id"]) for row in training if row["status"] == "success"}
-    if len(training) != len(expected) or completed != expected:
-        raise ValueError("Export requires a run with 300 successful model fits")
-    if not (run / "model_comparison.csv").is_file():
-        raise ValueError("Export requires a completed evaluation")
+    expected = {name[:-4] for name in MEMBERS}
+    completed = {row["sku_id"] for row in training if row["model"] == "xgboost"
+                 and (row.get("state") or row.get("status")) == "success"}
+    if completed != expected or not (run / "result.txt").is_file():
+        raise ValueError("Export requires a published run with 100 successful XGBoost fits")
 
     with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
         for name in sorted(MEMBERS):
-            source = run / "xgboost" / "models" / (name[:-4] + ".json")
-            model = Booster(params={"nthread": 1}, model_file=bytearray(source.read_bytes()))
-            if model.feature_names != FEATURES:
-                raise ValueError(f"Unexpected feature order in {source.name}")
+            sku = name[:-4]
+            source = run / "xgboost" / "models" / f"{sku}.json"
+            if source.is_file():
+                model = Booster(params={"nthread": 1}, model_file=bytearray(source.read_bytes()))
+            else:
+                import joblib
+
+                model_path = run.parent.parent / "models" / "parallel" / run.name / f"{sku}.joblib"
+                model = joblib.load(model_path).get_booster()
+            if model.feature_names not in (FEATURES, SKU_FEATURES):
+                raise ValueError(f"Unexpected features in {sku}")
             archive.writestr(name, model.save_raw(raw_format="ubj"))
 
 

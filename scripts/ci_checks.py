@@ -91,7 +91,7 @@ def prepare_build_context(destination):
         'Dockerfile.airflow', 'Dockerfile.local.airflow',
         'Dockerfile.airflow.dockerignore', '.dockerignore', 'requirements.txt',
         'requirements.api.txt', 'requirements.airflow.txt', 'requirements.local.txt',
-        'requirements.torch-cpu.txt', 'requirements.render.txt',
+        'requirements.render.txt',
         'package.json', 'package-lock.json', 'launcher/build.mjs', 'launcher/index.html',
         'launcher/main.jsx', 'launcher/style.css', 'launcher/public/sigmoid-logo.png',
         'scripts/render_models.py',

@@ -66,7 +66,7 @@ COMPARISON_COLUMNS = [
 ]
 
 
-@ray.remote(num_cpus=1)
+@ray.remote(num_cpus=1, max_retries=1)
 def train_sku_remote(sku_id, train_data, validation_data, test_data):
     """Train and evaluate one SKU model in a Ray worker."""
     try:
@@ -95,7 +95,7 @@ def train_sku_remote(sku_id, train_data, validation_data, test_data):
         raise RuntimeError(f"Training failed for {sku_id}: {error}") from error
 
 
-def run_parallel_training(data, cpu_budget=2, ray_address=None):
+def run_parallel_training(data, cpu_budget=2, ray_address=None, *, worker_nodes=False):
     """Run SKU tasks and return models, metrics, Ray startup, and task time."""
     if cpu_budget < 1:
         raise ValueError("CPU budget must be at least 1")
@@ -105,7 +105,9 @@ def run_parallel_training(data, cpu_budget=2, ray_address=None):
 
     initialization_start_time = time.perf_counter()
     try:
-        if ray_address:
+        if ray_address and not ray_address.startswith("ray://"):
+            ray.init(address=ray_address, logging_level="ERROR")
+        elif ray_address:
             source_directory = Path(__file__).resolve().parent
             project_directory = source_directory.parent
             ray.init(
@@ -142,23 +144,36 @@ def run_parallel_training(data, cpu_budget=2, ray_address=None):
     ray_initialization_seconds = time.perf_counter() - initialization_start_time
 
     try:
-        task_references = {}
         task_start_time = time.perf_counter()
-        for sku_id, sku_data in data.groupby("sku_id", sort=True):
-            train_data = sku_data[sku_data["split"] == "train"]
-            validation_data = sku_data[sku_data["split"] == "validation"]
-            test_data = sku_data[sku_data["split"] == "test"]
-            task_references[
-                train_sku_remote.remote(sku_id, train_data, validation_data, test_data)
-            ] = sku_id
-
+        if worker_nodes:
+            resources = int(ray.cluster_resources().get("mlops_worker", 0))
+            if resources < 2:
+                raise RuntimeError(f"At least two Ray worker nodes are required; registered: {resources}")
+            cpu_budget = min(cpu_budget, resources)
+        groups = iter(data.groupby("sku_id", sort=True))
+        options = {"resources": {"mlops_worker": 1}, "memory": 128 * 1024**2} if worker_nodes else {}
+        pending_references = {}
         parallel_results = {}
         failed_skus = {}
-        pending_references = dict(task_references)
-        while pending_references:
-            ready_references, _ = ray.wait(
-                list(pending_references), num_returns=1
-            )
+        exhausted = False
+        while pending_references or not exhausted:
+            while not exhausted and len(pending_references) < cpu_budget:
+                group = next(groups, None)
+                if group is None:
+                    exhausted = True
+                    break
+                sku_id, sku_data = group
+                splits = [sku_data[sku_data["split"] == split] for split in ("train", "validation", "test")]
+                task = train_sku_remote.options(name=f"xgboost:{sku_id}", **options) if worker_nodes else train_sku_remote
+                reference = task.remote(sku_id, *splits)
+                pending_references[reference] = sku_id
+            if not pending_references:
+                break
+            ready_references, _ = ray.wait(list(pending_references), num_returns=1, timeout=120)
+            if not ready_references:
+                for reference in pending_references:
+                    ray.cancel(reference)
+                raise RuntimeError("Ray did not complete a SKU task within 120 seconds")
             reference = ready_references[0]
             sku_id = pending_references.pop(reference)
             try:

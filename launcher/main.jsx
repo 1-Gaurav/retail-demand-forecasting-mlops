@@ -331,7 +331,7 @@ function App() {
       </div>
     </main>
     {confirmation && <div className="overlay" onClick={() => setConfirmation(null)}><section className="panel confirm" role="dialog" aria-modal="true" aria-label={confirmation[1]} onClick={event => event.stopPropagation()}>
-      <h2>{confirmation[1]}</h2><p>{confirmation[0] === 'pipeline' ? 'Start a new Airflow run and train 100 SKU models?' : 'This temporarily takes the local dashboards offline.'}</p>
+      <h2>{confirmation[1]}</h2><p>{confirmation[0] === 'pipeline' ? 'Start a new Airflow run and train 100 XGBoost SKU models?' : 'This temporarily takes the local dashboards offline.'}</p>
       <div><Button autoFocus onClick={() => setConfirmation(null)}>Cancel</Button><Button kind="primary" onClick={() => { action(confirmation[0]); setConfirmation(null); }}>Confirm</Button></div>
     </section></div>}
   </div>;

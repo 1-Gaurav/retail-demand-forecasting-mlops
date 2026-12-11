@@ -1,6 +1,6 @@
 # Retail Demand Forecasting MLOps
 
-Train and compare XGBoost, Prophet, and LSTM across 100 retail SKUs. Use the
+Train one XGBoost model for each of 100 retail SKUs. Use the
 forecast and holdout error reports to evaluate inventory planning inputs.
 The portfolio uses generated retail demand and a chronological holdout to
 demonstrate the training and serving workflow.
@@ -12,6 +12,13 @@ FastAPI from one HTTPS origin. The public build displays historical evaluation
 and links to Swagger for live predictions. The Control Center has a historical
 chart and no prediction form. Its local infrastructure controls and logs are
 available on the workstation. The public URL is assigned during deployment.
+
+## Local startup
+
+Run `npm start` from the project root. The launcher opens the existing Control
+Center at `http://localhost:4173/` and waits for local service readiness. Select
+**Run Pipeline** to train after two Ray workers are ready. Previously published
+forecasts remain available while training runs.
 
 ## Architecture
 
@@ -35,7 +42,7 @@ flowchart LR
 
 The Render service reads a release bundle containing 100 trained XGBoost models.
 It runs one API process with an on-demand model cache. The existing benchmark
-and MLflow champion workflow continue to evaluate and track all three families.
+comparison is historical. The active MLflow workflow tracks 100 XGBoost runs and registers the champion.
 
 | Path | Role |
 |---|---|
@@ -48,7 +55,7 @@ and MLflow champion workflow continue to evaluate and track all three families.
 
 ## Model Performance
 
-The completed local run `airflow_f9b4c9a300c84258b5a10cdf7ceb7315`
+The previous three-family demonstration run `airflow_f9b4c9a300c84258b5a10cdf7ceb7315`
 recorded 300 successful fits, 100 per family, on two Ray workers. It used the
 project's generated retail dataset, with 109 chronological test days per SKU.
 The six tasks recorded success: `generate_data`, `validate_data`,
@@ -112,7 +119,7 @@ containing `render.yaml`.
 1. The existing Render Free service uses branch `main`, the repository root
    as its Docker context, and `./Dockerfile`. Leave Docker Command empty so the
    image starts `src.render_api:app` on Render's assigned `PORT`. The Blueprint
-   describes the same service and uses `/health` as the readiness check.
+   describes the same service and uses `/ready` as the readiness check.
 2. The Dockerfile builds the existing React frontend and downloads the pinned
    public GitHub Release assets. It verifies both SHA-256 checksums and copies
    the frontend into the final Python image. The service runs independently
@@ -130,7 +137,7 @@ containing `render.yaml`.
    Render documents 512 MB of memory for the free instance and idle spin-down.
    [Render free services](https://render.com/docs/free)
 
-A checksum mismatch fails the build. A missing or invalid bundle fails startup.
+A checksum mismatch fails the build. The frontend stays up if inference artifacts become unavailable.
 Re-export from the evaluated run and verify the release download and configured
 checksum before retrying. Keep local dashboards and private credentials on the
 workstation.
@@ -205,7 +212,7 @@ Service port overrides use the corresponding `MLOPS_*_PORT` setting in `.env.loc
 
 ### Local Ray workers
 
-Set `MLOPS_RAY_WORKERS=3` in the nested project's ignored `.env.local` to request three worker nodes. This is the default. The launcher reads the Docker engine's CPU and RAM limits and caps the count to leave resources for the Ray head, the other services, and the Docker VM. The plan reserves two CPUs and 2,800 MiB before assigning one CPU and 800 MiB per worker. Three workers require at least five Docker CPUs and 5,200 MiB of Docker RAM. A request of zero uses the head for local training.
+Set `MLOPS_RAY_WORKERS=3` in the nested project's ignored `.env.local` to request three worker nodes. This is the default. The launcher reads the Docker engine's CPU and RAM limits and caps the count to leave resources for the Ray head, the other services, and the Docker VM. The plan reserves two CPUs and 2,500 MiB before assigning one CPU and 640 MiB per worker. Three workers require at least five Docker CPUs and 4,420 MiB of Docker RAM. Training requires two worker nodes.
 
 When workers are present, the Ray head hosts the dashboard and job driver. Workers each run one fit at a time. The launcher's Ray health check verifies registration, and Prometheus discovers worker endpoints through Compose DNS. Startup applies topology changes only when there is no active Airflow run.
 

@@ -43,7 +43,7 @@ services:
 
   ray:
     restart: unless-stopped
-    image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
+    image: ${MLOPS_XGBOOST_TRAINING_IMAGE:-azure-mlops-training-local:xgboost}
     build:
       context: .
       dockerfile: Dockerfile.local.airflow
@@ -55,7 +55,6 @@ services:
       - --block
       - --dashboard-host=0.0.0.0
       - --dashboard-port=8265
-      - --ray-client-server-port=10001
       - --metrics-export-port=8081
       - --object-store-memory=134217728
       - --num-cpus=${MLOPS_RAY_HEAD_CPUS:-1}
@@ -65,22 +64,18 @@ services:
       - --runtime-env-agent-port=52367
     environment:
       <<: *local-thread-limits
-      # Ray Client spawns per-client processes while gRPC threads are active.
-      GRPC_ENABLE_FORK_SUPPORT: "false"
-      RAY_CLIENT_SERVER_CHECK_CHANNEL_TIMEOUT_S: "120"
       RAY_agent_register_timeout_ms: "120000"
       RAY_memory_usage_threshold: "0.95"
       RAY_min_memory_free_bytes: "67108864"
     labels:
-      local.mlops.ray-layout: head-v3-${MLOPS_RAY_HEAD_CPUS:-1}
+      local.mlops.ray-layout: head-v4-${MLOPS_RAY_HEAD_CPUS:-1}
     cpus: 1
     mem_limit: ${MLOPS_RAY_HEAD_MEMORY:-1400m}
     ports: ["127.0.0.1:${MLOPS_RAY_PORT:-8265}:8265"]
     shm_size: 192m
     volumes:
       - ./scripts/start_local_ray.py:/opt/airflow/project/scripts/start_local_ray.py:ro
-      - ./src/multi_model.py:/opt/airflow/project/src/multi_model.py:ro
-      - ./data:/opt/airflow/project/data
+      - ./data:/opt/airflow/project/data:ro
       - ./models:/opt/airflow/project/models
       - ./results:/opt/airflow/project/results
     healthcheck:
@@ -92,14 +87,14 @@ services:
 
   ray-worker:
     restart: unless-stopped
-    image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
+    image: ${MLOPS_XGBOOST_TRAINING_IMAGE:-azure-mlops-training-local:xgboost}
     entrypoint: [/opt/airflow/mlops-venv/bin/python, /opt/airflow/project/scripts/start_local_ray.py]
     command:
       - start
       - --address=ray:6379
       - --block
       - --num-cpus=1
-      - --memory=536870912
+      - --memory=419430400
       - --object-store-memory=83886080
       - --metrics-export-port=8081
       - --dashboard-agent-listen-port=52365
@@ -115,21 +110,20 @@ services:
       ray:
         condition: service_healthy
     labels:
-      local.mlops.ray-layout: worker-v2
+      local.mlops.ray-layout: worker-v3
     scale: 0
     cpus: 1
-    mem_limit: 800m
+    mem_limit: 640m
     shm_size: 128m
     volumes:
       - ./scripts/start_local_ray.py:/opt/airflow/project/scripts/start_local_ray.py:ro
-      - ./src/multi_model.py:/opt/airflow/project/src/multi_model.py:ro
       - ./data:/opt/airflow/project/data:ro
       - ./models:/opt/airflow/project/models
       - ./results:/opt/airflow/project/results
 
   airflow:
     restart: unless-stopped
-    image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
+    image: ${MLOPS_XGBOOST_TRAINING_IMAGE:-azure-mlops-training-local:xgboost}
     build:
       context: .
       dockerfile: Dockerfile.local.airflow
@@ -144,16 +138,13 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_REGISTRY_URI: http://mlflow:5000
       MLOPS_CPU_BUDGET: ${MLOPS_CPU_BUDGET:-2}
+      MLOPS_RAY_JOBS_URL: http://ray:8265
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__PARALLELISM: "1"
       AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT: "120"
       AIRFLOW__DAG_PROCESSOR__DAG_FILE_PROCESSOR_TIMEOUT: "180"
       AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES: "1"
       AIRFLOW__WORKERS__EXECUTION_API_TIMEOUT: "90"
-      RAY_ADDRESS: ray://ray:10001
-      RAY_DASHBOARD_ENABLED: "true"
-      RAY_DASHBOARD_HOST: 0.0.0.0
-      RAY_DASHBOARD_PORT: "8265"
     ports: ["127.0.0.1:${MLOPS_AIRFLOW_PORT:-8080}:8080"]
     shm_size: 1gb
     volumes:
@@ -164,7 +155,6 @@ services:
       - ./dags/mlops_pipeline.py:/opt/airflow/project/dags/mlops_pipeline.py:ro
       - ./src/preprocess_data.py:/opt/airflow/project/src/preprocess_data.py:ro
       - ./src/local_pipeline.py:/opt/airflow/project/src/local_pipeline.py:ro
-      - ./src/multi_model.py:/opt/airflow/project/src/multi_model.py:ro
     healthcheck:
       test: [CMD, python, -c, "import json, urllib.request; health=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=8)); assert all(health[key]['status']=='healthy' for key in ('metadatabase','scheduler','dag_processor','triggerer'))"]
       interval: 15s
@@ -174,7 +164,7 @@ services:
 
   api:
     restart: unless-stopped
-    image: ${MLOPS_TRAINING_IMAGE:-azure-mlops-training-local:3.1.2}
+    image: ${MLOPS_XGBOOST_TRAINING_IMAGE:-azure-mlops-training-local:xgboost}
     entrypoint: [/opt/airflow/mlops-venv/bin/uvicorn]
     command: ["src.api:app", --host, 0.0.0.0, --port, "8000"]
     depends_on:

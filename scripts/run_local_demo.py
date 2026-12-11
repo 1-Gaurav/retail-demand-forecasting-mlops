@@ -1,4 +1,4 @@
-"""Start and verify the exact three-family local demo through real service APIs."""
+"""Start and verify the XGBoost pipeline through the local service APIs."""
 
 import base64
 import csv
@@ -22,7 +22,6 @@ TASKS = {
     "generate_data", "validate_data", "preprocess_data", "ray_parallel_training",
     "mlflow_tracking", "evaluate_and_save_results",
 }
-FAMILIES = {"xgboost": "json", "prophet": "joblib", "lstm": "pt"}
 COMPOSE = [os.environ.get("MLOPS_DOCKER_CLI", "docker"), "compose",
            "--env-file", ".env.local", "-f", "compose.local.yaml"]
 HTTP = build_opener(ProxyHandler({}))
@@ -251,7 +250,7 @@ def run_pipeline(auth, retry_interrupted=True, *, fresh=False):
         require(not active, "An Airflow pipeline is already queued or running.")
     resumed = not fresh and (bool(active) or PENDING_RUN.is_file())
     if active:
-        require(len(active) == 1 and active[0]["conf"].get("all_models") is True,
+        require(len(active) == 1 and not (active[0].get("conf") or {}).get("all_models"),
                 "Another Airflow pipeline is active. Wait for it to finish before launching the demo.")
         run_id = active[0]["dag_run_id"]
         print(f"Following active Airflow run {run_id}", flush=True)
@@ -261,9 +260,9 @@ def run_pipeline(auth, retry_interrupted=True, *, fresh=False):
     else:
         run_id = "demo_" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"_{os.getpid()}"
         request("airflow", runs_path,
-                body={"dag_run_id": run_id, "logical_date": None, "conf": {"all_models": True}},
+                body={"dag_run_id": run_id, "logical_date": None, "conf": {}},
                 auth=auth)
-        print(f"Started Airflow run {run_id} for 300 real Ray model fits.", flush=True)
+        print(f"Started Airflow run {run_id} for 100 Ray XGBoost fits.", flush=True)
     if not fresh:
         PENDING_RUN.write_text(run_id + "\n", encoding="utf-8")
     tasks, failed = follow_pipeline(auth, run_id)
@@ -340,24 +339,10 @@ def publish(source, target):
 def publish_verified_results(record):
     result = Path("results") / record["artifact"]
     write_csv(result / "airflow_task_status.csv", record["task_rows"])
-    predictions = csv_rows(result / "all_model_predictions.csv")
-    champion = record["champion"]
-    champion_predictions = [dict(row, run_id=record["artifact"]) for row in predictions
-                            if row["model"] == champion]
-    require(len(champion_predictions) == 21600
-            and len({(row["sku_id"], row["date"]) for row in champion_predictions}) == 21600,
-            "Champion predictions do not contain 216 holdout dates per SKU")
-    write_csv(result / "predictions.csv", champion_predictions)
-    publish(result / f"{champion}_results.csv", result / "sku_wise_results.csv")
-    write_csv(result / "training_summary.csv", [record["summary"]])
-    write_csv(result / "pipeline_health.csv",
-              [{"service": name, "healthy": True} for name in PORTS])
     (result / "result.txt").write_text(record["report"], encoding="utf-8")
-    reports = ("airflow_task_status.csv", "model_training_summary.csv", "model_comparison.csv",
-               "sku_wise_model_comparison.csv", "best_model_per_sku.csv", "all_model_predictions.csv",
-               "xgboost_results.csv", "prophet_results.csv", "lstm_results.csv",
-               "predictions.csv", "sku_wise_results.csv", "model_metrics.csv", "training_summary.csv",
-               "pipeline_health.csv", "ray_training_results.csv", "mlflow_runs.csv", "result.txt")
+    reports = ("airflow_task_status.csv", "predictions.csv", "sku_wise_results.csv",
+               "model_metrics.csv", "training_summary.csv", "pipeline_health.csv",
+               "ray_training_results.csv", "mlflow_runs.csv", "result.txt")
     for name in reports:
         publish(result / name, result.parent / name)
 
@@ -366,91 +351,51 @@ def verify_run(run_id, tasks, grafana_auth):
     artifact = "airflow_" + hashlib.sha256(f"sku_forecasting_pipeline:{run_id}".encode()).hexdigest()[:32]
     result = Path("results") / artifact
     trained = csv_rows(result / "ray_training_results.csv")
-    expected = {(family, f"SKU_{sku:03}") for family in FAMILIES for sku in range(1, 101)}
-    require(len(trained) == 300 and {(row["model"], row["sku_id"]) for row in trained} == expected
-            and all(row["status"] == "success" for row in trained), "Ray did not complete all 300 fits")
-    workers = {row["worker_id"] for row in trained if row["worker_id"]}
-    events = [(float(row[field]), delta) for row in trained
-              for field, delta in (("started_at", 1), ("finished_at", -1))]
-    running = peak = 0
-    for _, delta in sorted(events):
-        running += delta
-        peak = max(peak, running)
-    expected_nodes = os.environ.get("MLOPS_RAY_EXPECTED_WORKERS")
-    nodes = {row["node_id"] for row in trained if row.get("node_id")}
-    if expected_nodes is None:
-        require(len(workers) >= 2 and peak >= 2, "Ray did not demonstrate parallel worker execution")
-    else:
-        expected_count = int(expected_nodes)
-        require(len(nodes) == max(1, expected_count), "Fits did not reach every configured Ray worker node")
-        if expected_count > 1:
-            # At least two node IDs must appear in overlapping fit intervals.
-            active = set()
-            peak_nodes = 0
-            node_events = [(float(row[field]), delta, row["node_id"]) for row in trained
-                           for field, delta in (("started_at", 1), ("finished_at", -1))]
-            for _, delta, node in sorted(node_events):
-                if delta > 0:
-                    active.add(node)
-                else:
-                    active.discard(node)
-                peak_nodes = max(peak_nodes, len(active))
-            require(peak_nodes >= 2, "Ray did not run fits concurrently across worker nodes")
-    for family, sku in expected:
-        require((result / family / "models" / f"{sku}.{FAMILIES[family]}").stat().st_size > 0,
-                f"Model artifact is empty for {family}/{sku}")
+    expected = {f"SKU_{sku:03}" for sku in range(1, 101)}
+    require(len(trained) == 100 and {row["sku_id"] for row in trained} == expected
+            and all(row["model"] == "xgboost" and row["state"] == "success" for row in trained),
+            "Ray did not complete the 100 XGBoost fits")
+    workers = {row["ray_worker_id"] for row in trained if row["ray_worker_id"]}
+    nodes = {row["ray_node_id"] for row in trained if row["ray_node_id"]}
+    require(len(workers) >= 2 and len(nodes) >= 2, "Ray did not use two distinct workers and nodes")
+    active = {}
+    peak = 0
+    events = sorted((float(row[field]), delta, row["ray_node_id"]) for row in trained
+                    for field, delta in (("started_at", 1), ("finished_at", -1)))
+    for _, delta, node in events:
+        active[node] = active.get(node, 0) + delta
+        peak = max(peak, sum(count > 0 for count in active.values()))
+    require(peak >= 2, "Ray fits did not overlap on distinct nodes")
+    for sku in expected:
+        require((Path("models") / "parallel" / artifact / f"{sku}.joblib").stat().st_size > 0,
+                f"Missing fitted model for {sku}")
+    predictions = csv_rows(result / "predictions.csv")
+    require(len(predictions) == 21600
+            and len({(row["sku_id"], row["date"]) for row in predictions}) == 21600,
+            "Forecasts do not contain 216 holdout dates per SKU")
 
-    ray_summary = result / "ray_job_summary.json"
-    if ray_summary.is_file():
-        submission = json.loads(ray_summary.read_text(encoding="utf-8"))["ray_submission_id"]
-        job = retry("Ray Dashboard job", lambda: request("ray", f"/api/jobs/{submission}"))
-        require(job["status"] == "SUCCEEDED", f"Ray Dashboard reports {submission} as {job['status']}")
-        query = urlencode({"filter_keys": "job_id", "filter_predicates": "=",
-                           "filter_values": job["job_id"], "limit": "1000"})
-        task_names = {f"{family}:{sku}" for family, sku in expected}
-        retry("Ray Dashboard fit tasks", lambda: task_names <= {
-            task["name"] for task in request("ray", f"/api/v0/tasks?{query}")["data"]["result"]["result"]
-            if task["state"] == "FINISHED"
-        })
-        print(f"Ray Dashboard shows all 300 finished fits for {submission}.", flush=True)
-
-    print("Checking the exact run in MLflow...", flush=True)
-    for name, count in (("sku-demand-multi-model-fits", 300), ("sku-demand-multi-model", 3)):
-        query = urlencode({"experiment_name": name})
-        experiment = retry(f"MLflow experiment {name}", lambda: request(
-            "mlflow", f"/api/2.0/mlflow/experiments/get-by-name?{query}", timeout=30))
-        tracked = retry(f"MLflow runs for {name}", lambda: request(
-            "mlflow", "/api/2.0/mlflow/runs/search", timeout=30, body={
+    experiment = retry("MLflow XGBoost experiment", lambda: request(
+        "mlflow", "/api/2.0/mlflow/experiments/get-by-name?experiment_name=local-xgboost-demand"))
+    tracked = retry("MLflow XGBoost runs", lambda: request(
+        "mlflow", "/api/2.0/mlflow/runs/search", timeout=30, body={
             "experiment_ids": [experiment["experiment"]["experiment_id"]],
-            "filter": f"tags.pipeline_run_id = '{artifact}'", "max_results": 1000,
+            "filter": f"tags.pipeline_run_id = '{artifact}'", "max_results": 200,
         }))["runs"]
-        require(len(tracked) == count and all(row["info"]["status"] == "FINISHED" for row in tracked),
-                f"MLflow experiment {name} does not contain {count} finished runs for {artifact}")
-        tags = [dict((tag["key"], tag["value"]) for tag in row["data"]["tags"]) for row in tracked]
-        if count == 300:
-            require({(tag.get("model_family"), tag.get("sku_id")) for tag in tags} == expected,
-                    "MLflow fit tags do not cover all 300 model/SKU pairs")
-            for row in tracked:
-                metrics = {metric["key"]: metric["value"] for metric in row["data"]["metrics"]}
-                require(all(math.isfinite(metrics.get(key, math.nan))
-                            for key in ("training_seconds", "test_mae", "test_rmse", "test_wape")),
-                        f"MLflow fit {row['info']['run_id']} is missing real evaluation metrics")
-        else:
-            require({tag.get("model_family") for tag in tags} == FAMILIES.keys(),
-                    "MLflow is missing a model-family evaluation")
-
-    alias_query = urlencode({
-        "name": "sku_demand_forecaster", "alias": "champion",
-    })
+    require(len(tracked) == 100 and all(row["info"]["status"] == "FINISHED" for row in tracked),
+            "MLflow does not contain 100 finished XGBoost runs")
+    sku_by_run = {}
+    for row in tracked:
+        tags = {tag["key"]: tag["value"] for tag in row["data"]["tags"]}
+        metrics = {metric["key"]: metric["value"] for metric in row["data"]["metrics"]}
+        require(all(math.isfinite(metrics.get(key, math.nan))
+                    for key in ("training_seconds", "test_mae", "test_rmse", "test_wape")),
+                "MLflow run is missing evaluation metrics")
+        sku_by_run[row["info"]["run_id"]] = tags["sku_id"]
+    require(set(sku_by_run.values()) == expected, "MLflow does not cover all 100 SKUs")
     alias = retry("MLflow champion alias", lambda: request(
-        "mlflow", "/api/2.0/mlflow/registered-models/alias?" + alias_query))["model_version"]
-    best = json.loads((result / "best_model.json").read_text(encoding="utf-8"))
-    champion_query = urlencode({"run_id": alias["run_id"]})
-    champion_run = retry("MLflow champion run", lambda: request(
-        "mlflow", "/api/2.0/mlflow/runs/get?" + champion_query))["run"]
-    champion_tags = {tag["key"]: tag["value"] for tag in champion_run["data"]["tags"]}
-    require(champion_tags.get("pipeline_run_id") == artifact
-            and champion_tags.get("model_family") == best["model"], "MLflow champion belongs to another run")
+        "mlflow", "/api/2.0/mlflow/registered-models/alias?name=sku_xgboost_forecaster&alias=champion"
+    ))["model_version"]
+    require(alias["run_id"] in sku_by_run, "MLflow champion belongs to another run")
 
     query = f'mlops_pipeline_healthy * on() mlops_pipeline_run_info{{run_id="{artifact}"}}'
     query_string = urlencode({"query": query})
@@ -475,7 +420,8 @@ def verify_run(run_id, tasks, grafana_auth):
         "sku_id": "SKU_001", "price": 20, "promotion": 0,
         "forecast_date": "2025-12-01", "history": [30] * 14,
     }))
-    require(forecast["sku_id"] == "SKU_001" and math.isfinite(forecast["predicted_sales"]),
+    require(forecast["sku_id"] == "SKU_001" and forecast["model"] == "SKU XGBoost"
+            and math.isfinite(forecast["predicted_sales"]),
             "FastAPI did not serve a finite forecast")
     require(frontend_ready(), "The existing frontend stopped responding during training")
 
@@ -483,34 +429,23 @@ def verify_run(run_id, tasks, grafana_auth):
                  | {"airflow_run_id": run_id} for task in tasks]
     elapsed = (max(datetime.fromisoformat(row["end_date"]) for row in task_rows)
                - min(datetime.fromisoformat(row["start_date"]) for row in task_rows)).total_seconds()
-    wall = json.loads((result / "training_wall_time.json").read_text(encoding="utf-8"))["seconds"]
-    summary = {
-        "run_id": artifact, "trained_skus": 100, "unique_ray_workers": len(workers),
-        "peak_concurrent_tasks": peak, "training_wall_seconds": wall,
-        "pipeline_seconds": elapsed, "champion_family": best["model"],
-    }
+    wall = float(csv_rows(result / "training_summary.csv")[0]["training_wall_seconds"])
     report = (
         f"Airflow DAG run: {run_id}\nPipeline artifact ID: {artifact}\n"
         f"Six Airflow tasks succeeded in {elapsed:.2f} s.\n"
-        f"300 fits completed for 100 SKUs across XGBoost, Prophet and LSTM.\n"
-        f"Ray training took {wall:.2f} s across {len(workers)} workers, with peak concurrency {peak}.\n"
-        f"MLflow recorded 303 finished runs. Champion: {best['model']} v{alias['version']}.\n"
+        f"100 XGBoost models trained for 100 SKUs on {len(workers)} Ray workers "
+        f"with {peak} overlapping nodes in {wall:.2f} s.\n"
+        f"MLflow recorded 100 runs. Champion SKU: {sku_by_run[alias['run_id']]} v{alias['version']}.\n"
         f"Prometheus and Grafana confirmed this run. FastAPI forecast: {forecast['predicted_sales']:.3f}.\n"
     )
-    print("Publishing the verified run through the Airflow container...", flush=True)
-    record = {"artifact": artifact, "champion": best["model"], "task_rows": task_rows,
-              "summary": summary, "report": report}
+    record = {"artifact": artifact, "task_rows": task_rows, "report": report}
     subprocess.run([*COMPOSE, "exec", "-T", "airflow", "python", "-", "publish", json.dumps(record)],
                    input=Path(__file__).read_text(encoding="utf-8"), encoding="utf-8", check=True)
     retry("Frontend published forecasts", lambda: (
         request("launcher", "/api/results")["result"] or {}
     ).get("runId") == artifact, 30)
     print(f"Verified {run_id} [{artifact}]", flush=True)
-    print(f"6 Airflow tasks | 300 fits | 100 SKUs per model | {len(workers)} Ray workers | peak {peak} concurrent",
-          flush=True)
-    print(f"303 finished MLflow runs | champion {best['model']} v{alias['version']} | "
-          f"Grafana and Prometheus confirmed this run | FastAPI forecast {forecast['predicted_sales']:.3f}",
-          flush=True)
+    print(f"6 Airflow tasks | 100 XGBoost fits | 100 MLflow runs | {peak} overlapping Ray nodes", flush=True)
 
 
 def main():

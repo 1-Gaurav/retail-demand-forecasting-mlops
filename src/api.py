@@ -1,6 +1,7 @@
 """FastAPI predictions, health checks, and live Prometheus metrics."""
 
 import joblib
+from functools import lru_cache
 import os
 from datetime import date
 from pathlib import Path
@@ -21,6 +22,13 @@ from src.train_model import get_features
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
+
+
+@lru_cache(maxsize=8)
+def legacy_xgboost_model(path):
+    from xgboost import Booster
+
+    return Booster(params={"nthread": 1}, model_file=str(path))
 
 
 app = FastAPI(title="SKU Demand Forecast API", version="1.0.0")
@@ -86,8 +94,17 @@ def predict(request: PredictionRequest):
         if training.get("completed_tasks") in (300, "300"):
             if status["tasks"].get("evaluate_and_save_results", {}).get("state") != "success":
                 raise HTTPException(status_code=503, detail="The three-model champion is being evaluated")
-            estimate = float(get_champion_model(status["run_id"]).predict(row)[0])
-            model_name = "registered champion"
+            artifact = PROJECT_ROOT / "results" / status["run_id"] / "xgboost" / "models" / f"{request.sku_id}.json"
+            if artifact.is_file():
+                day = request.forecast_date
+                features = np.asarray([[day.weekday(), day.month, request.price, request.promotion,
+                                        history[-1], history[-7], history[-14],
+                                        np.mean(history[-7:]), np.mean(history)]], dtype=np.float32)
+                estimate = float(legacy_xgboost_model(artifact).inplace_predict(features)[0])
+                model_name = "SKU XGBoost"
+            else:
+                estimate = float(get_champion_model(status["run_id"]).predict(row)[0])
+                model_name = "registered champion"
         elif training:
             artifact = PROJECT_ROOT / "models" / "parallel" / status["run_id"] / f"{request.sku_id}.joblib"
             if status["tasks"]["ray_parallel_training"]["state"] != "success" or not artifact.is_file():

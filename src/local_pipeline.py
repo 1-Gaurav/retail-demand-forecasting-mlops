@@ -1,11 +1,13 @@
 """Run the six stages of the local XGBoost forecasting demo."""
 
 import argparse
+import json
 import math
 import os
 from pathlib import Path
 import time
-from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import numpy as np
 import pandas as pd
@@ -32,7 +34,7 @@ def save(frame, path):
     temporary.replace(path)
 
 
-def train(data_dir, model_dir, result_dir, run_id):
+def train(data_dir, model_dir, result_dir, run_id, *, ray_driver=False):
     from src.train_model import get_features, get_model_path
     from src.train_parallel import run_parallel_training
     import joblib
@@ -42,7 +44,8 @@ def train(data_dir, model_dir, result_dir, run_id):
     if budget < 2:
         raise ValueError("The parallel demo requires at least two Ray CPUs")
     tasks, startup, duration = run_parallel_training(
-        data, cpu_budget=budget, ray_address=os.environ.get("RAY_ADDRESS")
+        data, cpu_budget=budget, ray_address="auto" if ray_driver else os.environ.get("RAY_ADDRESS"),
+        worker_nodes=ray_driver
     )
     if set(tasks) != set(data.sku_id) or len(tasks) != 100:
         raise RuntimeError("Ray did not return a trained model for all 100 SKUs")
@@ -70,6 +73,8 @@ def train(data_dir, model_dir, result_dir, run_id):
                for metric, value in result[f"{split}_metrics"].items()},
         })
     report = pd.DataFrame(rows)
+    if ray_driver and report.ray_node_id.nunique() < 2:
+        raise RuntimeError("Training did not reach two distinct Ray worker nodes")
     if report.ray_worker_id.nunique() < 2:
         raise RuntimeError("Ray did not use at least two workers")
     intervals = [(point, delta) for row in rows
@@ -80,6 +85,7 @@ def train(data_dir, model_dir, result_dir, run_id):
         peak = max(peak, active)
     if peak < 2:
         raise RuntimeError("Ray training did not overlap across workers")
+    report["model"] = "xgboost"
     save(report, result_dir / "ray_training_results.csv")
     save(pd.concat(predictions, ignore_index=True), result_dir / "predictions.csv")
     save(pd.DataFrame([{"run_id": run_id, "trained_skus": len(report),
@@ -88,6 +94,60 @@ def train(data_dir, model_dir, result_dir, run_id):
                         "training_wall_seconds": duration}]), result_dir / "training_summary.csv")
     return {"trained_skus": len(report), "ray_workers": report.ray_worker_id.nunique(),
             "training_seconds": duration, "peak_concurrent_tasks": peak}
+
+
+def submit_training_job(dashboard, run_id):
+    """Run the driver on the Ray head, keeping Airflow off the Ray Client transport."""
+    endpoint = dashboard.rstrip("/") + "/api/jobs/"
+    prefix = f"xgboost-{run_id}-"
+
+    def read(path=""):
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                with urlopen(endpoint + path, timeout=12) as response:
+                    return json.load(response)
+            except HTTPError as error:
+                if error.code < 500 and error.code not in (408, 429):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(4)
+
+    existing = [job["submission_id"] for job in read()
+                if (job.get("submission_id") or "").startswith(prefix)
+                and job["status"] not in ("FAILED", "STOPPED")]
+    submission = max(existing) if existing else f"{prefix}{time.time_ns()}"
+    if not existing:
+        command = f"/opt/airflow/mlops-venv/bin/python -m src.local_pipeline ray_parallel_training --run-id {run_id} --ray-driver"
+        payload = json.dumps({"submission_id": submission, "entrypoint": command,
+                              "runtime_env": {"env_vars": {"MLOPS_CPU_BUDGET": os.getenv("MLOPS_CPU_BUDGET", "2")}}}).encode()
+        try:
+            with urlopen(Request(endpoint, data=payload, headers={"Content-Type": "application/json"}),
+                         timeout=30) as response:
+                json.load(response)
+        except OSError as error:
+            if isinstance(error, HTTPError) and error.code < 500:
+                raise
+            # A lost reply can occur after submission. Confirm before a DAG retry.
+            read(submission)
+    deadline = time.monotonic() + 90 * 60
+    while time.monotonic() < deadline:
+        job = read(submission)
+        if job["status"] == "SUCCEEDED":
+            result_dir = ROOT / "results" / run_id
+            summary = pd.read_csv(result_dir / "training_summary.csv").iloc[0]
+            return {"trained_skus": int(summary.trained_skus), "ray_workers": int(summary.unique_ray_workers),
+                    "peak_concurrent_tasks": int(summary.peak_concurrent_tasks),
+                    "training_seconds": float(summary.training_wall_seconds)}
+        if job["status"] in ("FAILED", "STOPPED"):
+            logs = read(f"{submission}/logs").get("logs", "")
+            raise RuntimeError(f"Ray job {submission} {job['status']}: {job.get('message') or ''}\n{logs[-3000:]}")
+        time.sleep(4)
+    raise RuntimeError(f"Timed out following Ray job {submission}")
 
 
 def track(data_dir, result_dir, run_id):
@@ -164,7 +224,7 @@ def evaluate(result_dir):
         raise RuntimeError(f"Unhealthy services: {[row['service'] for row in health if not row['healthy']]}")
 
 
-def run_stage(stage, run_id, airflow_run_id="", all_models=False):
+def run_stage(stage, run_id, airflow_run_id=""):
     from src.train_model import get_pipeline_run_id
 
     run_id = get_pipeline_run_id(run_id)
@@ -195,30 +255,12 @@ def run_stage(stage, run_id, airflow_run_id="", all_models=False):
             for split in ("train", "validation", "test"):
                 save(data[data.split == split], data_dir / f"{split}.csv")
             details = {"rows": len(data)}
-        elif stage == "ray_parallel_training" and all_models:
-            from src.multi_model import submit_training_job, train_models
-
-            address = os.environ.get("RAY_ADDRESS")
-            dashboard = os.environ.get("MLOPS_RAY_JOBS_URL")
-            if not dashboard and address and urlsplit(address).hostname == "ray":
-                dashboard = "http://ray:8265"
-            if dashboard:
-                details = submit_training_job(data_dir / DATA_FILES[1], run_id, dashboard)
-            else:
-                details = train_models(data_dir / DATA_FILES[1], run_id, ray_address=address,
-                                       cpu_budget=int(os.environ.get("MLOPS_CPU_BUDGET", "2")))
-        elif stage == "mlflow_tracking" and all_models:
-            runs = pd.read_csv(result_dir / "mlflow_runs.csv")
-            if len(runs) != 300 or not runs.status.eq("FINISHED").all():
-                raise RuntimeError("MLflow tracking must contain 300 finished model fits")
-            details = {"mlflow_runs": len(runs)}
-        elif stage == "evaluate_and_save_results" and all_models:
-            from src.multi_model import evaluate_register_report
-
-            report = evaluate_register_report(run_id)
-            details = {"best_model": report["best_model"]}
         elif stage == "ray_parallel_training":
-            details = train(data_dir, model_dir, result_dir, run_id)
+            dashboard = os.environ.get("MLOPS_RAY_JOBS_URL")
+            if dashboard:
+                details = submit_training_job(dashboard, run_id)
+            else:
+                details = train(data_dir, model_dir, result_dir, run_id)
         elif stage == "mlflow_tracking":
             details = track(data_dir, result_dir, run_id)
         elif stage == "evaluate_and_save_results":
@@ -239,9 +281,18 @@ def main():
     parser.add_argument("stage", choices=STAGES)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--airflow-run-id", default="")
-    parser.add_argument("--all-models", action="store_true")
+    parser.add_argument("--ray-driver", action="store_true")
     args = parser.parse_args()
-    run_stage(args.stage, args.run_id, args.airflow_run_id, all_models=args.all_models)
+    if args.ray_driver:
+        from src.train_model import get_pipeline_run_id
+
+        run_id = get_pipeline_run_id(args.run_id)
+        if args.stage != "ray_parallel_training":
+            parser.error("--ray-driver is only valid for ray_parallel_training")
+        train(ROOT / "data" / "runs" / run_id, ROOT / "models" / "parallel" / run_id,
+              ROOT / "results" / run_id, run_id, ray_driver=True)
+    else:
+        run_stage(args.stage, args.run_id, args.airflow_run_id)
 
 
 if __name__ == "__main__":

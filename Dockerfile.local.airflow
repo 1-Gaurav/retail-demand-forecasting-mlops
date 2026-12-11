@@ -12,11 +12,9 @@ USER airflow
 WORKDIR /opt/airflow/project
 
 COPY --chown=airflow:root requirements.local.txt /opt/airflow/project/requirements.local.txt
-COPY --chown=airflow:root requirements.torch-cpu.txt /opt/airflow/project/requirements.torch-cpu.txt
 
 RUN python -m venv /opt/airflow/mlops-venv \
     && /opt/airflow/mlops-venv/bin/pip install --no-cache-dir -r requirements.local.txt \
-    && /opt/airflow/mlops-venv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu -r requirements.torch-cpu.txt \
     && /opt/airflow/mlops-venv/bin/pip check
 
 COPY --chown=airflow:root src/ /opt/airflow/project/src/

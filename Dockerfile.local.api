@@ -10,9 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 COPY requirements.api.txt ./requirements.api.txt
-COPY requirements.torch-cpu.txt ./requirements.torch-cpu.txt
 RUN python -m pip install --no-cache-dir -r requirements.api.txt
-RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu -r requirements.torch-cpu.txt
 
 COPY src/ ./src/
 

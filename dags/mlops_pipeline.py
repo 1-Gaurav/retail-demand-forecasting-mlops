@@ -37,12 +37,9 @@ def sku_forecasting_pipeline():
     def execute(stage, run_id=None):
         run_id = run_id or pipeline_run_id()
         python = os.environ.get("MLOPS_PYTHON_EXECUTABLE", sys.executable)
-        context = get_current_context()
-        config = context["dag_run"].conf or {}
-        model_args = ["--all-models"] if config.get("all_models") is True else []
         subprocess.run(
             [python, "-m", "src.local_pipeline", stage, "--run-id", run_id,
-             "--airflow-run-id", context["run_id"], *model_args],
+             "--airflow-run-id", get_current_context()["run_id"]],
             cwd=PROJECT_ROOT,
             env={**os.environ, "MLOPS_RUN_ID": run_id},
             check=True,
@@ -61,7 +58,7 @@ def sku_forecasting_pipeline():
     def preprocess_data(artifact_run_id):
         return execute("preprocess_data", artifact_run_id)
 
-    @task(execution_timeout=timedelta(hours=2))
+    @task(execution_timeout=timedelta(hours=2), retries=1, retry_delay=timedelta(minutes=1))
     def ray_parallel_training(artifact_run_id):
         return execute("ray_parallel_training", artifact_run_id)
 

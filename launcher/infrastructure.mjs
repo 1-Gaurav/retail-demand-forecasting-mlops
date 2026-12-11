@@ -19,8 +19,8 @@ export const services = [
 }));
 
 const windows = process.platform === 'win32';
-const workerMemoryMiB = 800;
-const baseMemoryMiB = 2800;
+const workerMemoryMiB = 640;
+const baseMemoryMiB = 2500;
 
 export function planRayWorkers(cpus, memoryBytes, requested = '3') {
   if (!/^\d+$/.test(requested) || !Number.isSafeInteger(Number(requested))) {
@@ -57,17 +57,18 @@ export function createInfrastructure(root, log, progress) {
     }
     const { output } = await run(docker('info', '--format', '{{.NCPU}} {{.MemTotal}}'));
     rayPlan = planRayWorkers(...output.trim().split(/\s+/).map(Number), requested);
+    process.env.MLOPS_CPU_BUDGET = String(Math.max(2, rayPlan.workers));
     process.env.MLOPS_RAY_HEAD_CPUS = rayPlan.workers ? '0' : '1';
-    process.env.MLOPS_RAY_HEAD_MEMORY = rayPlan.workers ? '1280m' : '1400m';
+    process.env.MLOPS_RAY_HEAD_MEMORY = rayPlan.workers ? '1100m' : '1400m';
     log(`Docker capacity: ${rayPlan.cpus} CPUs, ${rayPlan.memoryMiB} MiB RAM. Starting ${rayPlan.workers} of ${rayPlan.requested} requested Ray workers.`);
   }
 
   function headMatches(states) {
-    return states.ray?.layout === 'head-v3-' + process.env.MLOPS_RAY_HEAD_CPUS;
+    return states.ray?.layout === 'head-v4-' + process.env.MLOPS_RAY_HEAD_CPUS;
   }
 
   function workersMatch(states) {
-    return states.workers.every(worker => worker.layout === 'worker-v2');
+    return states.workers.every(worker => worker.layout === 'worker-v3');
   }
 
   function run(command, { timeout = 30000, live = false, allowFailure = false, env = process.env } = {}) {
@@ -269,12 +270,10 @@ export function createInfrastructure(root, log, progress) {
     if (await activePipeline(states)) throw new Error('An Airflow run is active. Wait for it to finish before restarting or stopping services.');
   }
 
-  async function ensureImages(states) {
-    const stopped = ['airflow', 'mlflow'].filter(service => !states[service]);
-    if (!stopped.length) return;
+  async function ensureImages() {
     const { output } = await run(compose('config', '--format', 'json'));
     const config = JSON.parse(output);
-    for (const service of stopped) {
+    for (const service of ['airflow', 'mlflow']) {
       const image = config.services[service].image;
       const checked = await run(docker('image', 'inspect', image, '--format', '{{.Id}}'), { allowFailure: true });
       if (checked.code !== 0) {
@@ -356,7 +355,7 @@ export function createInfrastructure(root, log, progress) {
       states = await containers();
     }
     await availablePorts(states);
-    await ensureImages(states);
+    await ensureImages();
     const scale = ['--scale', `ray-worker=${rayPlan.workers}`];
     if (!headMatches(states) || !workersMatch(states) || states.workers.length !== rayPlan.workers) {
       await forbidActivePipeline(states);
@@ -377,8 +376,7 @@ export function createInfrastructure(root, log, progress) {
         { live: true, timeout: 240000 });
     }
     progress('services', `Starting project services and ${rayPlan.workers} Ray worker nodes`);
-    const recreate = restart ? [] : ['--no-recreate'];
-    await run(compose('up', '-d', '--no-build', ...recreate, ...scale),
+    await run(compose('up', '-d', '--no-build', ...scale),
       { live: true, timeout: 600000 });
     followLogs();
     progress('health', 'Verifying container and application readiness');
@@ -405,6 +403,9 @@ export function createInfrastructure(root, log, progress) {
     if (await activePipeline(states)) throw new Error('An Airflow pipeline is already queued or running.');
     const healthRows = await health(states);
     if (healthRows.some(service => service.state !== 'healthy')) throw new Error('Start the services before running the pipeline.');
+    if (states.workers.filter(worker => worker.State === "running").length < 2) {
+      throw new Error("Parallel training requires at least two Ray workers. Check Docker CPU and memory capacity.");
+    }
     const [cli] = docker();
     const python = process.env.MLOPS_PYTHON ?? (windows ? 'python' : 'python3');
     await run([python, 'scripts/run_local_demo.py', 'retrain'], {

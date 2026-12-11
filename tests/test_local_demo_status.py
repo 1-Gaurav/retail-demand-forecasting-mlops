@@ -48,3 +48,39 @@ def test_pipeline_monitor_recovers_after_airflow_timeout(monkeypatch):
     assert run_local_demo.follow_pipeline("auth", "existing-run") == (tasks, False)
     assert all("existing-run" in path and "method" not in kwargs for _, path, kwargs in requests)
 
+
+
+def test_ray_job_monitor_reattaches_without_resubmission(monkeypatch, tmp_path):
+    import io
+    import json
+
+    from src import local_pipeline
+
+    run_id = "airflow_existing"
+    result_dir = tmp_path / "results" / run_id
+    result_dir.mkdir(parents=True)
+    (result_dir / "training_summary.csv").write_text(
+        "trained_skus,unique_ray_workers,peak_concurrent_tasks,training_wall_seconds\\n100,2,2,3.5\\n"
+        .replace("\\n", "\n"), encoding="utf-8",
+    )
+    submission = "xgboost-airflow_existing-1"
+    replies = iter([TimeoutError("DNS probe failed"),
+                    [{"submission_id": submission, "status": "RUNNING"}],
+                    {"status": "SUCCEEDED"}])
+    requests = []
+
+    def open_request(url, timeout):
+        requests.append(url)
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(local_pipeline, "ROOT", tmp_path)
+    monkeypatch.setattr(local_pipeline, "urlopen", open_request)
+    monkeypatch.setattr(local_pipeline.time, "sleep", lambda seconds: None)
+
+    assert local_pipeline.submit_training_job("http://ray:8265", run_id) == {
+        "trained_skus": 100, "ray_workers": 2, "peak_concurrent_tasks": 2, "training_seconds": 3.5,
+    }
+    assert requests == ["http://ray:8265/api/jobs/"] * 2 + [f"http://ray:8265/api/jobs/{submission}"]
